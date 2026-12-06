@@ -17,7 +17,7 @@ export class PostSlice extends Slice<Post> {}
 export const BlogPostLoader: FactoryImplementation<Post> = {
     async loadData(_args, _deps, ctx) {
         const router = ctx.router as TustenRouter
-        const slug = router.params.id ?? 'unknown'
+        const slug = router.params.slug ?? 'unknown'
         return {
             slug,
             title: `Post: ${slug}`,

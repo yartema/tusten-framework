@@ -1,4 +1,6 @@
-import type { MiddlewareDef, PageMeta, ResolvedRootElement } from '../../types'
+import { linkAttributes, fontPreloadAttributes } from '../../core/head'
+import { mergeDocumentAttributes } from '../../core/document-attrs'
+import type { MiddlewareDef, PageHead, PageMeta, ResolvedDocumentConfig, ResolvedRootElement } from '../../types'
 
 /** Опции сборки `<head>`. */
 export interface BuildHeadOptions {
@@ -10,6 +12,14 @@ export interface BuildHeadOptions {
     locale?: string
     /** Тег/id/атрибуты контейнера; `undefined` — `<div id="root">`. */
     rootElement?: ResolvedRootElement
+    /** Статичные атрибуты `<html>` и `<body>`; `undefined` — без атрибутов. */
+    document?: ResolvedDocumentConfig
+    /**
+     * Дополнительная разметка для `<head>` (например, `<style>` встроенной
+     * заглушки SPA-шела). Вставляется до CSS-ссылок, чтобы пользовательские
+     * стили могли переопределить заглушку.
+     */
+    headHtml?: string
 }
 
 /** Опции фабрики хвоста документа. */
@@ -97,6 +107,21 @@ export function createDocumentTail(options: DocumentTailOptions): DocumentTail {
 }
 
 /**
+ * Рендерит статичные HTML-атрибуты.
+ *
+ * `true` — boolean-атрибут (`hidden`), `false`/`null`/`undefined` пропускаются.
+ *
+ * @param attributes атрибуты (уже нормализованные или собранные на месте).
+ * @returns строка вида ` name="value"` или пустая.
+ */
+export function renderAttributes(attributes: Record<string, string | number | boolean>): string {
+    return Object.entries(attributes)
+        .filter(([, value]) => value !== false && value !== null && value !== undefined)
+        .map(([name, value]) => (value === true ? ` ${name}` : ` ${name}="${escapeHtml(String(value))}"`))
+        .join('')
+}
+
+/**
  * Рендерит открывающий тег контейнера приложения.
  *
  * `data-tusten-root` — служебный маркер: по нему клиент находит контейнер,
@@ -107,10 +132,36 @@ export function createDocumentTail(options: DocumentTailOptions): DocumentTail {
  */
 export function renderRootOpenTag(root: ResolvedRootElement): string {
     const id = root.id ? ` id="${escapeHtml(root.id)}"` : ''
-    const attrs = Object.entries(root.attributes)
-        .map(([name, value]) => (value === true ? ` ${name}` : ` ${name}="${escapeHtml(String(value))}"`))
-        .join('')
-    return `<${root.tag}${id} data-tusten-root${attrs}>`
+    return `<${root.tag}${id} data-tusten-root${renderAttributes(root.attributes)}>`
+}
+
+/**
+ * Рендерит дополнения страницы к `<head>`: favicon, ссылки, preload шрифтов, noscript.
+ *
+ * `data-tusten-page-head` — маркер для клиента: при SPA-переходе такие элементы
+ * заменяются, а не копятся.
+ *
+ * @param head дополнения страницы.
+ * @returns HTML-строка (пустая, если дополнений нет).
+ */
+function renderPageHead(head?: PageHead): string {
+    if (!head) return ''
+
+    let html = ''
+    if (head.favicon) {
+        html += `<link rel="icon" href="${escapeHtml(head.favicon)}" data-tusten-page-head>`
+    }
+    for (const link of head.links ?? []) {
+        html += `<link${renderAttributes(linkAttributes(link))} data-tusten-page-head>`
+    }
+    for (const font of head.fonts ?? []) {
+        html += `<link${renderAttributes(fontPreloadAttributes(font))} data-tusten-page-head>`
+    }
+    if (head.noscript) {
+        // Сырой HTML: внутри <noscript> в <head> допустимы link/style/meta.
+        html += `<noscript data-tusten-page-head>${head.noscript}</noscript>`
+    }
+    return html
 }
 
 /**
@@ -119,32 +170,47 @@ export function renderRootOpenTag(root: ResolvedRootElement): string {
  * Возвращает открытый тег контейнера приложения в конце, чтобы вызывающий код
  * мог стримить контент и закрыть его суффиксом.
  *
- * @param meta готовая meta страницы (title, meta[], microdata).
+ * @param meta готовая meta страницы (title, meta[], microdata, document, head).
  * @param opts опции сборки `<head>`.
- * @returns HTML: `<!DOCTYPE html>…</head><body><div id="root" data-tusten-root>`.
+ * @returns HTML: `<!DOCTYPE html>…</head><body…><div id="root" data-tusten-root>`.
  */
 export function buildHead(meta: PageMeta, opts: BuildHeadOptions): string {
+    // `data-tusten-page-meta`/`-microdata` — маркеры клиента: при SPA-переходе
+    // page-теги удаляются, а не остаются от предыдущей страницы.
     const tags = meta.meta
-        .map((m) => `<meta ${m.attribute ?? 'name'}="${escapeHtml(m.name)}" content="${escapeHtml(m.content)}">`)
+        .map(
+            (m) =>
+                `<meta ${m.attribute ?? 'name'}="${escapeHtml(m.name)}" content="${escapeHtml(m.content)}" data-tusten-page-meta>`,
+        )
         .join('')
 
     const micro =
         Object.keys(meta.microdata).length > 0
-            ? `<script type="application/ld+json">${JSON.stringify(meta.microdata).replace(/</g, '\\u003c')}</script>`
+            ? `<script type="application/ld+json" data-tusten-page-microdata>${JSON.stringify(meta.microdata).replace(/</g, '\\u003c')}</script>`
             : ''
+
+    // Атрибуты страницы ложатся поверх `client.document`; `class` склеивается.
+    const merged = mergeDocumentAttributes(opts.document, meta.document)
 
     // `lang` нужен скринридерам, SEO, спеллчекеру и CSS `:lang()`. Пустая строка
     // (i18n выключен) невалидна по HTML-спеке, поэтому тогда атрибут не рендерим.
-    const lang = opts.locale ? ` lang="${escapeHtml(opts.locale)}"` : ''
+    // Locale из i18n важнее статичного `client.document.html.lang` и страницы —
+    // это язык конкретного ответа, а не дефолт конфига.
+    const htmlAttributes = { ...merged.html }
+    if (opts.locale) htmlAttributes.lang = opts.locale
+    const htmlAttrs = renderAttributes(htmlAttributes)
+    const bodyAttrs = renderAttributes(merged.body)
 
     return (
-        `<!DOCTYPE html><html${lang}><head><meta charset="utf-8">` +
+        `<!DOCTYPE html><html${htmlAttrs}><head><meta charset="utf-8">` +
         `<title>${escapeHtml(meta.title)}</title>` +
         tags +
         micro +
+        renderPageHead(meta.head) +
+        (opts.headHtml ?? '') +
         opts.cssLinksHtml +
         opts.viteClientScript +
-        `</head><body>${renderRootOpenTag(opts.rootElement ?? { tag: 'div', id: 'root', attributes: {} })}`
+        `</head><body${bodyAttrs}>${renderRootOpenTag(opts.rootElement ?? { tag: 'div', id: 'root', attributes: {} })}`
     )
 }
 

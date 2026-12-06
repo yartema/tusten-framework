@@ -9,7 +9,7 @@ import { defineRoute } from '@tusten/core'
 export default defineRoute([
     {
         id: 'blog',
-        slug: [':id'],
+        slug: [':slug'],
         layout: 'layouts/Main',
         // Динамический маршрут: `href` ядро не придумывает — подставляет приложение.
         navigation: { title: 'Blog', order: 20 },

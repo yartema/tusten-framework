@@ -1,6 +1,7 @@
 import type { FastifyServerOptions } from 'fastify'
 import type { UserConfig } from 'vite'
 import type { MiddlewareDef } from './middleware'
+import type { PageHead } from './meta'
 import type { ResolvedRpcOptions, RpcOptions } from './rpc'
 
 /**
@@ -30,6 +31,27 @@ export interface ResolvedRootElement {
 }
 
 /**
+ * Атрибуты `<html>` и `<body>`.
+ *
+ * Нужны, когда атрибут должен быть в SSR-HTML до гидрации: тема
+ * (`class="dark"`), `data-*`, `style`, `dir` и т.п.
+ */
+export interface TustenDocumentConfig {
+    /** Атрибуты `<html>`. `lang` по умолчанию задаёт i18n (locale запроса). */
+    html?: Record<string, string | number | boolean>
+    /** Атрибуты `<body>`. */
+    body?: Record<string, string | number | boolean>
+}
+
+/** Нормализованные атрибуты документа (всегда с пустыми объектами). */
+export interface ResolvedDocumentConfig {
+    /** Атрибуты `<html>`. */
+    html: Record<string, string | number | boolean>
+    /** Атрибуты `<body>`. */
+    body: Record<string, string | number | boolean>
+}
+
+/**
  * Корень приложения: React-оболочка и DOM-контейнер.
  *
  * Объектная форма:
@@ -51,6 +73,76 @@ export interface ResolvedRootConfig {
     component: string | null
     /** DOM-контейнер (всегда с дефолтами). */
     container: ResolvedRootElement
+}
+
+/**
+ * Источник глобальных фабрик (`defineGlobalLoader`).
+ *
+ * - `'auto'` — рекурсивный скан `clientDir` по `*.loader.ts` / `*.loader.js`
+ *   (по умолчанию);
+ * - массив спек — загружаются только перечисленные модули, скан выключен.
+ */
+export type TustenGlobalLoaders = 'auto' | string[]
+
+/** Форматы, в которые конвертируются варианты изображений. */
+export type TustenImageOutputFormat = 'avif' | 'webp'
+
+/**
+ * Настройки оптимизации изображений.
+ *
+ * Секция `client.images` включает генерацию responsive-вариантов (`-w320`,
+ * `-w640`, …) на сборке и в dev. Требует опциональный `sharp`.
+ */
+export interface TustenImagesConfig {
+    /** Ширины вариантов. По умолчанию `[320, 640, 960, 1280, 1920]`. */
+    widths?: number[]
+    /** Дополнительные форматы. По умолчанию `['avif', 'webp']`. */
+    formats?: TustenImageOutputFormat[]
+    /** Качество сжатия 1–100. По умолчанию `75`. */
+    quality?: number
+}
+
+/** Нормализованные настройки оптимизации изображений. */
+export interface ResolvedImagesConfig {
+    /** Уникальные ширины по возрастанию. */
+    widths: number[]
+    /** Уникальные дополнительные форматы. */
+    formats: TustenImageOutputFormat[]
+    /** Качество сжатия. */
+    quality: number
+}
+
+/** Режим заглушки SPA-шела. */
+export type TustenSpaShellMode = 'skeleton' | 'empty'
+
+/**
+ * Заглушка SPA-шела (`ssr: false` / `route.ssr: false` / `?noSSR=true`).
+ *
+ * - `'skeleton'` (по умолчанию) — встроенный спиннер с инлайн-CSS: пользователь
+ *   видит загрузку ещё до выполнения `client.js`;
+ * - `'empty'` — пустой контейнер (поведение до появления секции);
+ * - другая строка — спека компонента `<file>:<export>` относительно `clientDir`
+ *   (короткая форма объекта с `component`);
+ * - объект — кастомный компонент и fallback-режим. Компонент рендерится на
+ *   сервере через `renderToStaticMarkup`, поэтому должен быть чистым
+ *   презентационным (без хуков данных и без провайдеров).
+ */
+export type TustenSpaShellConfig =
+    | TustenSpaShellMode
+    | (string & {})
+    | {
+          /** Спека компонента `<file>:<export>` относительно `clientDir`. */
+          component?: string
+          /** Fallback-режим, если компонент не задан или не загрузился. По умолчанию `'skeleton'`. */
+          mode?: TustenSpaShellMode
+      }
+
+/** Нормализованная заглушка SPA-шела. */
+export interface ResolvedSpaShellConfig {
+    /** Встроенная заглушка, если `component` не задан или не отрисовался. */
+    mode: TustenSpaShellMode
+    /** Спека кастомного компонента или `null`. */
+    component: string | null
 }
 
 /** Поддерживаемые кодировки сжатия. */
@@ -107,16 +199,50 @@ export interface TustenConfig {
         /** Каталог клиентского кода. По умолчанию `client`. */
         clientDir?: string
         /**
+         * Откуда брать глобальные фабрики (`defineGlobalLoader`).
+         *
+         * `'auto'` (по умолчанию) — рекурсивный скан `clientDir`: подходит, когда
+         * загрузчики лежат рядом со своими модулями. Массив — строгий режим:
+         * грузятся только перечисленные модули. Спеки задаются как `configLoader`
+         * маршрута — от `clientDir`, без расширения и без `<export>`:
+         * `['Page/Page', 'User/User']`. Скан выключен; неразрешимая спека —
+         * `TustenError` при старте.
+         */
+        globalLoaders?: TustenGlobalLoaders
+        /**
          * Корень приложения: root controller и DOM-контейнер.
          * Строка — короткая форма для `component`.
          * Не задан — без root controller, контейнер `<div id="root" data-tusten-root>`.
          */
         root?: string | TustenRootConfig
         /**
+         * Статичные атрибуты `<html>` и `<body>`.
+         *
+         * Пишутся в SSR/SPA HTML до гидрации — для темы (`class="dark"`),
+         * `data-*`, `dir`, `style` и т.п. Во время SPA-навигации не меняются.
+         */
+        document?: TustenDocumentConfig
+        /**
+         * Глобальные дополнения к `<head>` для всех страниц: favicon, ссылки,
+         * preload шрифтов и `noscript`.
+         *
+         * Дефолт приложения: страница переопределяет `favicon`/`noscript` в
+         * `metaConfig.head`, а `links`/`fonts` дописываются к глобальным.
+         */
+        head?: PageHead
+        /**
          * CSS-файлы, подключаемые при запуске приложения (пути относительно `clientDir`).
          * Обычно содержат Tailwind-директивы и глобальные стили.
          */
         css?: string[]
+        /**
+         * Оптимизация изображений: responsive-варианты для `<Image>`.
+         *
+         * Не задано или `false` — выключено: `<Image>` рендерит обычный `<img>`
+         * с `width`/`height` и lazy-загрузкой. Объект — включает генерацию
+         * вариантов (нужен `sharp`).
+         */
+        images?: false | TustenImagesConfig
         /**
          * Компоненты-обёртки. Пути от `clientDir` в формате `<file>:<export>`
          * (или `<file>` для default).
@@ -129,6 +255,15 @@ export interface TustenConfig {
             /** Рендерится при 404 (SSR). */
             notFound?: string
         }
+        /**
+         * Заглушка SPA-шела: что сервер отдаёт в контейнер до выполнения
+         * `client.js` (`ssr: false`, `route.ssr: false`, `?noSSR=true`).
+         *
+         * По умолчанию — встроенный спиннер со стилями в `<head>`, чтобы не
+         * было белого экрана на медленной сети. `'empty'` возвращает прежнее
+         * поведение; объект с `component` рендерит кастомный компонент.
+         */
+        spaShell?: TustenSpaShellConfig
     }
     /** Настройки HTTP-сервера (Fastify). */
     server?: {
@@ -214,10 +349,20 @@ export interface ResolvedTustenConfig {
     client: {
         // Название папки клиента в корне проекта, по умолчанию client
         clientDir: string
+        // Источник глобальных фабрик: 'auto' — скан, массив — явный список файлов
+        globalLoaders: TustenGlobalLoaders
         // Массив путей до css файлов, которые подключаются по запуске приложения
         css: string[]
         // Корень приложения: root controller и контейнер
         root: ResolvedRootConfig
+        // Статичные атрибуты <html> и <body>
+        document: ResolvedDocumentConfig
+        // Глобальные дополнения к <head> (favicon, links, fonts, noscript)
+        head?: PageHead
+        // Настройки оптимизации изображений; null — выключено
+        images: ResolvedImagesConfig | null
+        // Заглушка SPA-шела: режим + кастомный компонент
+        spaShell: ResolvedSpaShellConfig
         // Пути до общих компонентов
         components: {
             error: string | null

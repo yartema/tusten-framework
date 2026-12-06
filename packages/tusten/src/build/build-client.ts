@@ -3,6 +3,7 @@ import type { FactoryMap, ResolvedTustenConfig, RouteTree } from '../types'
 import { tustenPlugin } from '../vite/plugin'
 import { resolveCssPaths } from '../utils/css'
 import { precompressAssets } from './precompress'
+import { optimizeImages } from './images'
 
 /** Опции клиентского build. */
 export interface BuildClientOptions {
@@ -50,7 +51,13 @@ export async function buildClient(options: BuildClientOptions): Promise<void> {
             react(),
             ...(userVite.plugins ?? []),
         ],
-        resolve: { ...(userVite.resolve ?? {}), preserveSymlinks: false },
+        resolve: {
+            ...(userVite.resolve ?? {}),
+            // Без этого Vite игнорирует `baseUrl`/`paths` из side-tsconfig:
+            // bare-импорты `User/loaders/userInfo` работали бы в tsc, но не в сборке.
+            tsconfigPaths: userVite.resolve?.tsconfigPaths ?? true,
+            preserveSymlinks: false,
+        },
         build: {
             ...(userVite.build ?? {}),
             outDir,
@@ -68,6 +75,10 @@ export async function buildClient(options: BuildClientOptions): Promise<void> {
             },
         },
     })
+
+    // Варианты изображений — до предсжатия: новые файлы появляются рядом с
+    // исходниками (`-w640.avif`), а `precompress` изображения пропускает.
+    await optimizeImages(outDir, config.client.images)
 
     // Предсжатие после записи бандла: `.br`/`.gz` — часть `dist/client`,
     // prod-сервер отдаёт их через `preCompressed` без CPU в рантайме.

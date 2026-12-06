@@ -38,7 +38,7 @@ export function buildPackageJson(options: ScaffoldOptions): GeneratedPackageJson
         build: 'tusten build',
         start: 'tusten start',
         inspect: 'tusten inspect',
-        typecheck: 'tsc --noEmit',
+        typecheck: 'tsc -p client && tsc -p server',
     }
 
     if (options.eslint) {
@@ -92,7 +92,7 @@ export function buildPackageJson(options: ScaffoldOptions): GeneratedPackageJson
         version: '0.0.0',
         private: true,
         type: 'module',
-        engines: { node: '>=20.0.0' },
+        engines: { node: '>=20.19.0' },
         scripts,
         dependencies: sorted(dependencies),
         devDependencies: sorted(devDependencies),

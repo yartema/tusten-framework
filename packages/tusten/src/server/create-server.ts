@@ -10,6 +10,8 @@ import { createDevModuleLoader, createProdModuleLoader } from './module-loader'
 import { resolveStaticCacheControl } from './static-cache'
 import { buildClientRoutes } from '../core/client-route'
 import { buildNavigation, setNavigationCatalog } from '../core/navigation'
+import { setRoutesCatalog } from '../core/routes-catalog'
+import { configureImages } from '../core/images'
 import { tustenPlugin } from '../vite/plugin'
 import { resolveCssPaths } from '../utils/css'
 import { createRpcExecutor } from './rpc-executor'
@@ -79,7 +81,15 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
     // `globalThis` безопасно (в отличие от пути/прав, которые в глобал не кладём).
     // Это тот же набор, что client-entry соберёт для браузера: обе стороны
     // используют одну проекцию `toClientRoute`.
-    setNavigationCatalog(buildNavigation(buildClientRoutes(routeTree)))
+    const clientRoutes = buildClientRoutes(routeTree)
+    setNavigationCatalog(buildNavigation(clientRoutes))
+    // Каталог маршрутов нужен `href(id, params)` и на сервере (RPC-обработчики,
+    // middleware, sitemap): там нет client-entry, который засеял бы его.
+    setRoutesCatalog(clientRoutes)
+
+    // `<Image>` читает конфиг из `globalThis` при рендере: server и client
+    // должны строить одинаковый srcset, иначе hydration mismatch.
+    configureImages(config.client.images)
 
     // Сжатие регистрируется до роутов: плагин навешивает onSend-хук, который
     // должен успеть на все обычные ответы (RPC, API, статика). SSR-стрим и
@@ -151,7 +161,13 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
                 react(),
                 ...(userVite.plugins ?? []),
             ],
-            resolve: { ...(userVite.resolve ?? {}), preserveSymlinks: false },
+            resolve: {
+                ...(userVite.resolve ?? {}),
+                // Без этого Vite игнорирует `baseUrl`/`paths` из side-tsconfig:
+                // bare-импорты `User/loaders/userInfo` работали бы в tsc, но не в dev.
+                tsconfigPaths: userVite.resolve?.tsconfigPaths ?? true,
+                preserveSymlinks: false,
+            },
         })
 
         // Skip Vite middleware для API/RPC/prefetch — их обрабатывает Fastify.

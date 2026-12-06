@@ -140,11 +140,11 @@ describe('RpcRegistry', () => {
             expect(desc.objects[0].description).toBe('Пользователи')
             expect(desc.objects[0].methods).toHaveLength(2)
 
-            const list = desc.objects[0].methods.find((m) => m.name === 'List')
+            const list = desc.objects[0].methods.find((m) => m.fullName === 'Users.List')
             expect(list?.auth).toBe('public')
             expect(list?.hasParams).toBe(false)
 
-            const read = desc.objects[0].methods.find((m) => m.name === 'Read')
+            const read = desc.objects[0].methods.find((m) => m.fullName === 'Users.Read')
             expect(read?.auth).toBe('user')
         })
 
@@ -184,6 +184,66 @@ describe('RpcRegistry', () => {
         it('пустой реестр — пустой objects', () => {
             const reg = new RpcRegistry()
             expect(reg.describe().objects).toEqual([])
+        })
+
+        it('новый формат: alias, isService, params/result, hooks, meta', () => {
+            const reg = new RpcRegistry()
+            reg.add({
+                name: 'User',
+                aliasName: 'UserAlias',
+                comment: 'Пользователь',
+                meta: { responsible: 'tusten team' },
+                methods: [
+                    {
+                        name: 'User.Read',
+                        aliasName: 'User.Get',
+                        isService: true,
+                        comment: 'Читает',
+                        before: async () => undefined,
+                        params: [{ name: 'id', type: { kind: 'uuid' } }],
+                        result: { type: { kind: 'recordset', entity: 'User' } },
+                        meta: { accessMode: 1 },
+                        handler: async () => null,
+                    },
+                ],
+            })
+
+            const desc = reg.describe()
+            const object = desc.objects[0]
+            const method = object.methods[0]
+            expect(object.aliasName).toBe('UserAlias')
+            expect(object.comment).toBe('Пользователь')
+            expect(method.name).toBe('User.Read')
+            expect(method.aliasName).toBe('User.Get')
+            expect(method.isService).toBe(true)
+            expect(method.comment).toBe('Читает')
+            expect(method.params[0].name).toBe('id')
+            expect(method.hooks).toEqual({ before: true, after: false })
+            expect(method.meta).toEqual({ accessMode: 1 })
+            expect(method.result.type).not.toHaveProperty('meta')
+            expect(JSON.stringify(desc)).not.toContain('undefined')
+        })
+
+        it('бросает на коллизию alias метода', () => {
+            const reg = new RpcRegistry()
+            reg.add({
+                name: 'User',
+                methods: [{ name: 'User.Read', handler: async () => null }],
+            })
+            expect(() =>
+                reg.add({
+                    name: 'Staff',
+                    methods: [{ name: 'Staff.Read', aliasName: 'User.Read', handler: async () => null }],
+                }),
+            ).toThrow(/Duplicate RPC method alias/)
+        })
+
+        it('бросает на коллизию alias объекта с именем объекта', () => {
+            const reg = new RpcRegistry()
+            reg.add({ name: 'User', methods: {} })
+            expect(() => reg.add({ name: 'Staff', aliasName: 'User', methods: {} })).toThrow(
+                /Duplicate RPC object aliasName/,
+            )
         })
     })
 

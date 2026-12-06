@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import type { ResolvedDocumentConfig } from '../types'
+import { renderAttributes } from './ssr/html'
 
 /**
  * HTML-страницы ошибок.
@@ -42,6 +44,8 @@ export interface DevErrorPageOptions {
     request?: { method?: string; url?: string }
     /** Корень проекта: по нему кадры делятся на «свои» и `node_modules`. */
     projectDir?: string
+    /** Статичные атрибуты `<html>`/`<body>` из конфига. */
+    document?: ResolvedDocumentConfig
 }
 
 /**
@@ -301,8 +305,15 @@ export function buildDevErrorPage(options: DevErrorPageOptions): string {
         .map((error) => `${error.name}: ${error.message}\n${error.stack ?? '(no stack)'}`)
         .join('\n\n---\n\n')
 
+    // Страница ошибки не знает locale запроса (i18n может быть не инициализирован
+    // из-за самого сбоя), поэтому `lang="ru"` — дефолт dev-шаблона, а явный
+    // `client.document.html.lang` его переопределяет.
+    const htmlAttributes = { ...(options.document?.html ?? {}) }
+    if (htmlAttributes.lang === undefined) htmlAttributes.lang = 'ru'
+    const bodyAttributes = options.document?.body ?? {}
+
     return `<!DOCTYPE html>
-<html lang="ru">
+<html${renderAttributes(htmlAttributes)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -365,7 +376,7 @@ export function buildDevErrorPage(options: DevErrorPageOptions): string {
   .foot code { color: #8b93a7; }
 </style>
 </head>
-<body>
+<body${renderAttributes(bodyAttributes)}>
 <div class="wrap">
   <header class="head">
     <span class="badge">tusten dev</span>
@@ -394,11 +405,18 @@ document.getElementById('copy').addEventListener('click', async () => {
  * Строит prod-страницу 500: без стека и путей, с id для корреляции с логами.
  *
  * @param errorId короткий идентификатор ошибки.
+ * @param document статичные атрибуты `<html>`/`<body>` из конфига.
  * @returns полный HTML-документ.
  */
-export function buildProdErrorPage(errorId: string): string {
+export function buildProdErrorPage(errorId: string, document?: ResolvedDocumentConfig): string {
+    // Как и в dev-странице, locale запроса здесь недоступен: `lang="ru"` —
+    // только дефолт, явный `client.document.html.lang` важнее.
+    const htmlAttributes = { ...(document?.html ?? {}) }
+    if (htmlAttributes.lang === undefined) htmlAttributes.lang = 'ru'
+    const bodyAttributes = document?.body ?? {}
+
     return `<!DOCTYPE html>
-<html lang="ru">
+<html${renderAttributes(htmlAttributes)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -438,7 +456,7 @@ export function buildProdErrorPage(errorId: string): string {
   }
 </style>
 </head>
-<body>
+<body${renderAttributes(bodyAttributes)}>
 <main>
   <h1>Что-то пошло не так</h1>
   <p>Страницу не удалось отобразить. Попробуйте обновить — если ошибка повторяется, сообщите её код.</p>

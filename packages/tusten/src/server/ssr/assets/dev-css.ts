@@ -108,8 +108,8 @@ function parseModule(base: string): ParsedModule | null {
         deps.push(path.resolve(path.dirname(file), rel))
     }
 
-    let mtimeMs = 0
-    let size = 0
+    let mtimeMs: number
+    let size: number
     try {
         const stat = fs.statSync(file)
         mtimeMs = stat.mtimeMs

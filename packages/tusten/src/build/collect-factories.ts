@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createSideJiti } from '../utils/project-jiti'
 import type {
     FactoryMap,
     ResolvedTustenConfig,
@@ -29,7 +29,7 @@ export async function collectFactoryModules(
     scanResult: ScanResult,
     clientDir: string,
 ): Promise<string[]> {
-    const jiti = createProjectJiti(projectDir, { jsx: true })
+    const jiti = createSideJiti(projectDir, clientDir, { jsx: true })
     const out = new Set<string>()
 
     for (const route of routeTree.byId.values()) {

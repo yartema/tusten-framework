@@ -2,7 +2,7 @@ import path from 'node:path'
 import type { Jiti } from 'jiti'
 import { TustenError } from './errors'
 import { interpolate } from '../utils/interpolate'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createSideJiti } from '../utils/project-jiti'
 
 /**
  * Внутренний резолвер модулей. Инициализируется один раз
@@ -16,13 +16,13 @@ let internalResolver: ((spec: string, vars?: Record<string, unknown>) => Promise
  *
  * @param options опции инициализации.
  * @param options.clientDir абсолютный путь до клиентского каталога.
- * @param options.projectDir корень проекта (для `paths` из tsconfig); по умолчанию — родитель `clientDir`.
+ * @param options.projectDir корень проекта (для `baseUrl`/`paths` из side-tsconfig); по умолчанию — родитель `clientDir`.
  * @param options.jiti опциональный экземпляр jiti (для тестов/инъекции).
  */
 export function __initResolver(options: { clientDir: string; projectDir?: string; jiti?: Jiti }): void {
     const jiti =
         options.jiti ??
-        createProjectJiti(options.projectDir ?? path.dirname(options.clientDir), {
+        createSideJiti(options.projectDir ?? path.dirname(options.clientDir), options.clientDir, {
             jsx: true,
         })
 

@@ -12,10 +12,14 @@ import type { RpcObjectDefinition } from '../types'
  * ```ts
  * export default defineObject({
  *   name: 'Users',
- *   description: 'Пользователи',
- *   methods: {
- *     List: { handler: async (params, ctx) => ctx.db.users.findMany() },
- *   },
+ *   comment: 'Пользователи',
+ *   methods: [
+ *     {
+ *       name: 'Users.List',
+ *       result: { type: { kind: 'recordset', entity: 'User' } },
+ *       handler: async (params, ctx) => ctx.db.users.findMany(),
+ *     },
+ *   ],
  * })
  * ```
  */

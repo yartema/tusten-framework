@@ -5,7 +5,9 @@ import type {
     CompiledRoute,
     FactoryMap,
     MiddlewareDef,
+    PageHead,
     TustenClientRoute,
+    ResolvedDocumentConfig,
     ResolvedRootElement,
     ResolvedTustenConfig,
     RouteTree,
@@ -13,6 +15,8 @@ import type {
 import { collectParentIds, toClientRoute } from '../core/client-route'
 import { toVitePath } from '../utils/fs'
 import { scanI18n } from '../core/scanner'
+import { assertClientBoundary } from './boundary'
+import { createDevImageMiddleware } from './dev-images'
 import {
     I18N_DICT_PREFIX,
     I18N_USER_PREFIX,
@@ -59,6 +63,10 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
         globalFactories = {},
         cssFiles = [],
     } = options
+
+    // Абсолютный путь серверной стороны: гард client → server сравнивает
+    // с ним цели относительных импортов. Считаем один раз.
+    const serverDir = path.resolve(projectDir, config.server.serverDir)
 
     /**
      * Резолвит спеку клиентского модуля в Vite-путь.
@@ -169,6 +177,9 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
         const spec = config.client.components[key]
         if (spec) addSpec(spec)
     }
+    // Заглушка SPA-шела: в клиентском графе она нужна ради CSS — SPA-шелл
+    // подключает стили всех записей manifest.
+    if (config.client.spaShell.component) addSpec(config.client.spaShell.component)
     if (rootSpec) addSpec(rootSpec)
 
     // ---- 4. allSsrSpecs (SSR bundle) ----
@@ -198,6 +209,8 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
         const spec = config.client.components[key]
         if (spec) allSsrSpecs.add(spec)
     }
+    // Кастомная заглушка SPA-шела рендерится на сервере.
+    if (config.client.spaShell.component) allSsrSpecs.add(config.client.spaShell.component)
     if (rootSpec) allSsrSpecs.add(rootSpec)
 
     const ssrModulePaths = new Map<string, string>()
@@ -249,7 +262,18 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
 
     return {
         name: 'tusten',
-        resolveId(id) {
+        configureServer(server) {
+            if (!config.client.images) return
+            const publicDir = config.publicDir ? path.resolve(projectDir, config.publicDir) : null
+            server.middlewares.use(
+                createDevImageMiddleware({
+                    projectDir,
+                    publicDir,
+                    config: config.client.images,
+                }),
+            )
+        },
+        resolveId(id, importer) {
             // Префикс `\0` — соглашение Vite для virtual-модулей: такой id не должен
             // резолвиться на диск, поэтому резолвим сразу в `\0`-вариант.
             if (id === VIRTUAL_ROUTES) return RESOLVED_ROUTES
@@ -260,6 +284,9 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
             if (id.startsWith(I18N_USER_PREFIX)) return '\0' + I18N_VIRTUAL_PREFIX + id.slice(I18N_USER_PREFIX.length)
             // `i18n-dict:` приходит только из сгенерированного кода модуля (динамический import).
             if (id.startsWith(I18N_DICT_PREFIX)) return '\0' + id
+            // Клиент не должен тянуть серверный код: bare-импорты резолвит tsconfig,
+            // а относительные и корневые — этот гард.
+            assertClientBoundary(id, importer, { projectDir, clientDir, serverDir })
             return null
         },
         async load(id) {
@@ -273,9 +300,11 @@ export function tustenPlugin(options: TustenVitePluginOptions): Plugin {
                     componentsMeta,
                     rootMeta,
                     config.client.root.container,
+                    config.client.document,
+                    config.client.head,
                 )
             }
-            if (id === RESOLVED_ENTRY) return generateEntryModule(cssFiles)
+            if (id === RESOLVED_ENTRY) return generateEntryModule(cssFiles, config.client.images)
             if (id === RESOLVED_SSR_ENTRY) {
                 return generateSsrEntryModule(ssrModulePaths)
             }
@@ -350,6 +379,8 @@ interface RouteEntry extends TustenClientRoute {
  * @param componentsMeta метаданные `error` / `loading` / `notFound`.
  * @param rootMeta метаданные root controller (`null`, если не задан).
  * @param rootElement настройки контейнера приложения (тег, id, атрибуты).
+ * @param documentConfig статичные атрибуты `<html>`/`<body>` (`client.document`).
+ * @param headConfig глобальные дополнения `<head>` (`client.head`).
  * @returns код модуля.
  */
 function generateRoutesModule(
@@ -361,6 +392,8 @@ function generateRoutesModule(
     componentsMeta: Record<string, { path: string; export: string } | null>,
     rootMeta: { path: string; export: string } | null,
     rootElement: ResolvedRootElement,
+    documentConfig: ResolvedDocumentConfig,
+    headConfig: PageHead | undefined,
 ): string {
     const uniquePaths = new Set<string>()
     for (const p of specToPath.values()) uniquePaths.add(p)
@@ -378,6 +411,8 @@ function generateRoutesModule(
         .join(',\n')
 
     return `
+import { matchRoute as matchCompiledRoute } from '@tusten/core'
+
 const moduleLoaders = {
 ${moduleLoaders}
 }
@@ -394,6 +429,10 @@ export const root = ${JSON.stringify(rootMeta, null, 2)}
 
 export const rootElement = ${JSON.stringify(rootElement, null, 2)}
 
+export const document = ${JSON.stringify(documentConfig, null, 2)}
+
+export const head = ${headConfig ? JSON.stringify(headConfig, null, 2) : 'undefined'}
+
 export const routes = ${JSON.stringify(routesData, null, 2)}
 
 export const globalFactories = ${JSON.stringify(globalFactories, null, 2)}
@@ -403,21 +442,15 @@ export const compiled = ${JSON.stringify(compiledRoutes, null, 2)}
 /**
  * Находит маршрут по URL с матчингом параметров.
  *
+ * Реализация — в client-safe ядре: там же валидация дублей параметров и
+ * безопасный decodeURIComponent. Дублировать её в virtual-модуле нельзя, иначе
+ * SSR и клиент разойдутся на битом URL.
+ *
  * @param {string} url путь.
  * @returns {{routeId: string, params: object} | null}
  */
 export function matchRoute(url) {
-  for (const r of compiled) {
-    const m = new RegExp(r.regexSource).exec(url)
-    if (m) {
-      const params = {}
-      for (let i = 0; i < r.paramNames.length; i++) {
-        params[r.paramNames[i]] = decodeURIComponent(m[i + 1])
-      }
-      return { routeId: r.id, params }
-    }
-  }
-  return null
+  return matchCompiledRoute(url, compiled)
 }
 
 /**
@@ -538,10 +571,12 @@ export async function loadMiddlewareModule(handler) {
  * Генерирует `virtual:tusten/client-entry`.
  *
  * @param cssFiles Vite-пути до глобальных CSS (`config.css`).
+ * @param imageConfig настройки оптимизации изображений (`null` — выключено).
  * @returns код модуля.
  */
-function generateEntryModule(cssFiles: string[] = []): string {
+function generateEntryModule(cssFiles: string[] = [], imageConfig: unknown = null): string {
     const cssImport = cssFiles.map((file) => `import '${file}'`).join('\n')
+    const imagesSetup = `configureImages(${JSON.stringify(imageConfig)})`
 
     return `
 ${cssImport}
@@ -557,6 +592,8 @@ import {
   pickClientRoute,
   buildNavigation,
   setNavigationCatalog,
+  setRoutesCatalog,
+  configureImages,
 } from '@tusten/core'
 import {
   RootProvider,
@@ -568,6 +605,10 @@ import {
   initI18n,
   loadRegisteredDictionaries,
   setNavigationPending,
+  patchQuery,
+  createHistoryState,
+  readHistoryState,
+  applyPageMeta,
 } from '@tusten/core/client'
 import {
   findRouteById,
@@ -582,7 +623,12 @@ import {
   components,
   root as rootMeta,
   rootElement,
+  document as documentConfig,
+  head as globalHead,
 } from '${VIRTUAL_ROUTES}'
+
+// Конфиг изображений нужен до гидрации: SSR и клиент должны строить один srcset.
+${imagesSetup}
 
 // Root controller не задан — оболочка прозрачная.
 function RootPassthrough(props) {
@@ -605,6 +651,13 @@ let reportDevError = () => {}
 
 async function hydrateSlicesFromState(stateObj, registry) {
   if (!stateObj || !stateObj.slices) return
+  if (stateObj.version !== 2) {
+    console.error(
+      '[tusten] __ROOT_STATE_STR__ version ' + String(stateObj.version) +
+      ' не поддерживается (ожидается 2). Вероятно, HTML собран старой версией tusten; выполните полную перезагрузку.',
+    )
+    return
+  }
   const entries = Object.entries(stateObj.slices)
   await Promise.all(entries.map(async ([name, info]) => {
     let slice
@@ -615,7 +668,9 @@ async function hydrateSlicesFromState(stateObj, registry) {
       console.warn('[tusten] slice class not loaded for "' + name + '":', err)
       slice = new Slice()
     }
-    slice.hydrate(info.state, info.config)
+    // Клиент не пересоздаёт state: _initState уже выполнен на сервере,
+    // в HTML приехал slice.getPlain() (wire/маркеры).
+    slice.hydrateFromState(info.state, info.config)
     if (info.scope === 'global') registry.setGlobal(name, slice)
     else registry.setPage(name, slice)
   }))
@@ -791,6 +846,9 @@ async function main() {
   // клиент и reload видели одинаковый список. Не в \`__ROOT_STATE_STR__\` —
   // сериализовать его на каждый запрос незачем.
   setNavigationCatalog(buildNavigation(routes))
+  // Отдельный каталог для href(id, params): \`getNavigation()\` содержит только
+  // opt-in пункты меню, а \`href()\` должен уметь любой маршрут.
+  setRoutesCatalog(routes)
 
   const rootEl = findRootEl()
   if (!rootEl) {
@@ -810,6 +868,28 @@ async function main() {
   const initialPath = window.location.pathname
   const initialMatch = matchRoute(initialPath)
   const initialRoute = initialMatch ? findRouteById(initialMatch.routeId) : null
+
+  // Полный URL текущей страницы. Нужен как \`from\` в popstate: к моменту
+  // события window.location уже указывает на новую запись.
+  let lastLocation = window.location.pathname + window.location.search + window.location.hash
+  // Счётчик ключей для setQuery. Отдельный от navSeq: изменение query не
+  // должно инвалидировать летящую навигацию.
+  let historySeq = 0
+
+  // Служебное состояние history: idx/key/routeId/path. При первом заходе
+  // сохраняем существующие idx/key (если страница уже была в этой сессии),
+  // иначе создаём начальную запись. Это не меняет URL и не создаёт переход.
+  const initialHistory = readHistoryState(window.history.state)
+  window.history.replaceState(
+    createHistoryState({
+      key: initialHistory ? initialHistory.key : 'initial',
+      idx: initialHistory ? initialHistory.idx : 0,
+      routeId: initialRoute ? initialRoute.id : '__not-found__',
+      path: lastLocation,
+    }),
+    '',
+    lastLocation,
+  )
 
   // Root controller резолвится один раз: его state и контекст должны переживать
   // SPA-навигацию. Не задан в конфиге — прозрачная обёртка.
@@ -955,13 +1035,17 @@ async function main() {
     return { content, route: pickClientRoute(route) }
   }
 
-  const navigate = async (path, mode) => {
+  const navigate = async (path, mode, options = {}) => {
     const to = buildNavTarget(path)
     if (!to.route) {
       window.location[mode === 'replace' ? 'replace' : 'assign'](path)
       return
     }
-    const from = buildNavTarget(window.location.pathname + window.location.search)
+    // На popstate location уже изменился, поэтому \`from\` передаёт обработчик.
+    // Для обычного клика/вызова from — текущий URL (location ещё старый).
+    const from = options.from
+      ? buildNavTarget(options.from)
+      : buildNavTarget(window.location.pathname + window.location.search)
     // Токен берём до middleware: иначе медленная цепочка первой навигации
     // получила бы номер позже более свежей и перезаписала её результат.
     const navId = ++navSeq
@@ -1020,11 +1104,34 @@ async function main() {
     pendingReleases.push({ navId, release: sliceRegistry.adoptPage(nextPages) })
     currentPageKey = nextPageKey
 
-    if (mode === 'replace') {
-      window.history.replaceState({}, '', path)
+    // Служебное состояние записи: key/idx/routeId/path. idx растёт только на
+    // push; replace (в т.ч. popstate) сохраняет текущую запись. from-навигация
+    // с историей браузера приходит в options.historyState — её idx/key нельзя
+    // перезаписывать, иначе back/forward начнут «прыгать».
+    const currentHistory = readHistoryState(window.history.state)
+    let historyEntry
+    if (options.historyState) {
+      historyEntry = createHistoryState({
+        key: options.historyState.key,
+        idx: options.historyState.idx,
+        routeId: to.route.id,
+        path,
+      })
     } else {
-      window.history.pushState({}, '', path)
+      const idx =
+        mode === 'push'
+          ? (currentHistory ? currentHistory.idx + 1 : 1)
+          : (currentHistory ? currentHistory.idx : 0)
+      const key = mode === 'replace' && currentHistory ? currentHistory.key : 'nav:' + navId
+      historyEntry = createHistoryState({ key, idx, routeId: to.route.id, path })
     }
+
+    if (mode === 'replace') {
+      window.history.replaceState(historyEntry, '', path)
+    } else {
+      window.history.pushState(historyEntry, '', path)
+    }
+    lastLocation = path
     document.title = to.route.title || 'tusten'
     const newRouter = {
       path: to.pathname,
@@ -1043,20 +1150,96 @@ async function main() {
     })
 
     // Meta (может быть RPC) не блокирует переход: страница уже показана.
-    // Только для маршрутов с metaConfig — иначе title из route не затирается
-    // дефолтным заголовком. Устаревший ответ (юзер ушёл дальше) игнорируем.
+    // Без metaConfig применяем пустую meta: иначе meta/head/атрибуты предыдущей
+    // страницы «залипнут». Устаревший ответ (юзер ушёл дальше) игнорируем.
     if (to.route.metaConfig) {
       void resolveMeta(
         to.route,
         { id: to.route.id, path: to.pathname, params: to.params, query: to.query, request: null },
         window.location.href,
         resolveModule,
+        globalHead,
       )
         .then((meta) => {
-          if (navId === navSeq) document.title = meta.title
+          if (navId === navSeq) applyPageMeta(meta, documentConfig)
         })
         .catch((err) => console.debug('[tusten] meta skipped:', err))
+    } else {
+      applyPageMeta({ title: to.route.title || 'tusten', meta: [], microdata: {}, head: globalHead }, documentConfig)
     }
+  }
+
+  /**
+   * Меняет только query текущего маршрута.
+   *
+   * Это UI-состояние (модалка, таб, фильтр), а не переход: middleware,
+   * prefetch и adoptPage не запускаются. \`reload: true\` — наоборот, обычный
+   * navigate, чтобы лоадеры увидели новый router.query.
+   *
+   * @param {object} patch патч query.
+   * @param {object} [options] история и режим перезагрузки данных.
+   */
+  const setQuery = async (patch, options = {}) => {
+    const opts = options || {}
+    const replace = opts.history === 'replace'
+    const url = new URL(window.location.href)
+    url.search = patchQuery(url.search, patch)
+    const nextPath = url.pathname + url.search + url.hash
+
+    if (opts.reload === true) {
+      await navigate(nextPath, replace ? 'replace' : 'push')
+      return
+    }
+
+    // Клик по уже активному табу/модалке не должен плодить записи history.
+    const currentHref = window.location.pathname + window.location.search + window.location.hash
+    if (nextPath === currentHref) return
+
+    const to = buildNavTarget(nextPath)
+    // Смена pathname/route — уже навигация, а не query-состояние.
+    if (!to.route || to.route.id !== currentRouter.routeId || to.pathname !== currentRouter.path) {
+      await navigate(nextPath, replace ? 'replace' : 'push')
+      return
+    }
+
+    // Токен до await: если параллельно началась настоящая навигация, её
+    // результат важнее изменения модалки.
+    const startedAt = navSeq
+    let built
+    try {
+      built = await renderTree(to.route, currentPageKey)
+    } catch (err) {
+      console.error('[tusten] setQuery render failed:', err)
+      reportDevError(err, 'setQuery')
+      return
+    }
+    if (startedAt !== navSeq) return
+
+    const currentHistory = readHistoryState(window.history.state)
+    const idx = replace
+      ? (currentHistory ? currentHistory.idx : 0)
+      : (currentHistory ? currentHistory.idx + 1 : 1)
+    const key = replace && currentHistory ? currentHistory.key : 'state:' + (++historySeq)
+    const historyEntry = createHistoryState({
+      key,
+      idx,
+      routeId: to.route.id,
+      path: nextPath,
+    })
+
+    if (replace) {
+      window.history.replaceState(historyEntry, '', nextPath)
+    } else {
+      window.history.pushState(historyEntry, '', nextPath)
+    }
+    lastLocation = nextPath
+
+    // pathname/params не менялись, key страницы тот же — локальный React-state
+    // компонентов сохраняется, слайсы не пересоздаются.
+    currentRouter = { ...currentRouter, query: to.query }
+    startTransition(() => {
+      rootRef.render(renderRoot(built.content, currentRouter, built.route, 'ready'))
+    })
   }
 
   /**
@@ -1153,17 +1336,21 @@ async function main() {
     })
 
     document.title = to.route.title || 'tusten'
+    // Как и в navigate: полная синхронизация <head> на reload, не только title.
     if (to.route.metaConfig) {
       void resolveMeta(
         to.route,
         { id: to.route.id, path: to.pathname, params: to.params, query: to.query, request: null },
         window.location.href,
         resolveModule,
+        globalHead,
       )
         .then((meta) => {
-          if (navId === navSeq) document.title = meta.title
+          if (navId === navSeq) applyPageMeta(meta, documentConfig)
         })
         .catch((err) => console.debug('[tusten] meta skipped:', err))
+    } else {
+      applyPageMeta({ title: to.route.title || 'tusten', meta: [], microdata: {}, head: globalHead }, documentConfig)
     }
   }
 
@@ -1172,6 +1359,7 @@ async function main() {
     replace: (p) => navigate(p, 'replace'),
     back: () => window.history.back(),
     reload: (options) => reload(options),
+    setQuery: (patch, options) => setQuery(patch, options),
     prefetch: async (p) => {
       const to = buildNavTarget(p)
       if (!to.route) return
@@ -1195,10 +1383,18 @@ async function main() {
     },
   }
 
-  window.addEventListener('popstate', () => {
-    // query обязателен: иначе back с /about?tab=router уходит на /about
-    // и replaceState затирает предыдущие записи истории.
-    void navigate(window.location.pathname + window.location.search, 'replace')
+  window.addEventListener('popstate', (event) => {
+    // query и hash обязательны: иначе back с /about?tab=router#x уходит на
+    // /about и replaceState затирает предыдущие записи истории.
+    const target =
+      window.location.pathname + window.location.search + window.location.hash
+    // location уже указывает на целевую запись: from берём из lastLocation,
+    // иначе middleware видит from === to. historyState сохраняет idx/key
+    // целевой записи, чтобы back/forward не переписывали номера.
+    void navigate(target, 'replace', {
+      from: lastLocation,
+      historyState: readHistoryState(event.state),
+    })
   })
 
   const initialRouter = currentRouter
@@ -1250,6 +1446,19 @@ async function main() {
       rootRef.render(
         renderRoot(content, initialRouter, clientRoute, 'ready'),
       )
+      // Первый заход без SSR: статичная meta пришла в шелле, динамическую
+      // (readMethod/getMetaCallback) резолвим на клиенте — как на SPA-переходе.
+      if (initialRoute.metaConfig) {
+        void resolveMeta(
+          initialRoute,
+          { id: initialRoute.id, path: initialPath, params: initialParams, query: initialRouter.query, request: null },
+          window.location.href,
+          resolveModule,
+          globalHead,
+        )
+          .then((meta) => applyPageMeta(meta, documentConfig))
+          .catch((err) => console.debug('[tusten] meta skipped:', err))
+      }
     } catch (err) {
       console.error('[tusten] initial prefetch failed:', err)
       await renderErrorPage(err, 'prefetch')

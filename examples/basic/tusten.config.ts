@@ -16,10 +16,14 @@ export default defineConfig({
             },
         },
         css: ['styles/main.css'],
+        // Дефолтный favicon для всех страниц; страница переопределяет в metaConfig.head.
+        head: { favicon: '/favicon.svg' },
+        // Responsive-варианты для <Image> (нужен sharp в приложении).
+        images: { quality: 72 },
         components: {
-            error: 'shared/ErrorBoundary:ErrorBoundary',
-            loading: 'shared/Loading:Loading',
-            notFound: 'shared/NotFound:NotFound',
+            error: 'components/ErrorBoundary:ErrorBoundary',
+            loading: 'components/Loading:Loading',
+            notFound: 'components/NotFound:NotFound',
         },
     },
     server: {
@@ -31,8 +35,12 @@ export default defineConfig({
     },
     vite: {
         plugins: [tailwindcss()],
+        // Vite читает `baseUrl`/`paths` из ближайшего tsconfig (client/ или
+        // server/), поэтому импорты вида `User/loaders/userInfo` и `shared/...`
+        // работают и в dev, и в сборке.
+        resolve: { tsconfigPaths: true },
     },
-    middleware: [{ id: 'logger', handler: 'client/shared/middleware/logger', side: 'both' }],
+    middleware: [{ id: 'logger', handler: 'client/middleware/logger', side: 'both' }],
     fastify: {
         logger: false,
     },

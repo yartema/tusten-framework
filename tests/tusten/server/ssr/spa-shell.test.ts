@@ -37,4 +37,49 @@ describe('renderSpaShell', () => {
         expect(html.startsWith('<!DOCTYPE html><html lang="pt-BR">')).toBe(true)
         expect(html).toContain('|state=|')
     })
+
+    it('прокидывает атрибуты html/body в каркас', () => {
+        const html = renderSpaShell({
+            meta: { title: 'Home', meta: [], microdata: {} },
+            cssLinksHtml: '',
+            viteClientScript: '',
+            rootElement,
+            document: { html: { class: 'dark' }, body: { class: 'app' } },
+            documentTail,
+            i18nBoot: '',
+        })
+
+        expect(html.startsWith('<!DOCTYPE html><html class="dark">')).toBe(true)
+        expect(html).toContain('<body class="app"><div id="root" data-tusten-root>')
+    })
+
+    it('вставляет заглушку и её стили, всегда отдаёт <noscript>', () => {
+        const html = renderSpaShell({
+            meta: { title: 'Home', meta: [], microdata: {} },
+            cssLinksHtml: '<link rel="stylesheet" href="/a.css">',
+            viteClientScript: '',
+            rootElement,
+            documentTail,
+            i18nBoot: '',
+            headHtml: '<style data-tusten-spa-shell>css</style>',
+            placeholderHtml: '<div data-tusten-spa-skeleton>spinner</div>',
+        })
+
+        expect(html).toContain('<style data-tusten-spa-shell>css</style><link rel="stylesheet" href="/a.css">')
+        expect(html).toContain('<div id="root" data-tusten-root><div data-tusten-spa-skeleton>spinner</div><noscript>')
+        expect(html).toContain('Для работы приложения включите JavaScript')
+    })
+
+    it('пустой шелл тоже содержит <noscript>', () => {
+        const html = renderSpaShell({
+            meta: { title: 'Home', meta: [], microdata: {} },
+            cssLinksHtml: '',
+            viteClientScript: '',
+            rootElement,
+            documentTail,
+            i18nBoot: '',
+        })
+
+        expect(html).toContain('<div id="root" data-tusten-root><noscript>')
+    })
 })

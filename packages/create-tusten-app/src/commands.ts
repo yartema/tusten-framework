@@ -21,21 +21,32 @@ export function installCommand(pm: PackageManager): string {
 }
 
 /**
+ * Команда запуска npm-скрипта выбранным пакетным менеджером.
+ *
+ * @param pm пакетный менеджер.
+ * @param script имя скрипта из `package.json`.
+ * @returns команда для README, AGENTS.md и подсказки после скаффолда.
+ */
+export function scriptCommand(pm: PackageManager, script: string): string {
+    switch (pm) {
+        case 'npm':
+            return `npm run ${script}`
+        case 'yarn':
+            return `yarn ${script}`
+        case 'bun':
+            return `bun run ${script}`
+        case 'pnpm':
+        default:
+            return `pnpm ${script}`
+    }
+}
+
+/**
  * Команда запуска dev-сервера.
  *
  * @param pm пакетный менеджер.
  * @returns команда для README и подсказки после скаффолда.
  */
 export function devCommand(pm: PackageManager): string {
-    switch (pm) {
-        case 'npm':
-            return 'npm run dev'
-        case 'yarn':
-            return 'yarn dev'
-        case 'bun':
-            return 'bun run dev'
-        case 'pnpm':
-        default:
-            return 'pnpm dev'
-    }
+    return scriptCommand(pm, 'dev')
 }

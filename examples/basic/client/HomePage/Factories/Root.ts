@@ -16,5 +16,10 @@ export default function getConfig(_configParams: Record<string, unknown>, _route
             dataFactoryArguments: { limit: 10 },
             dependencies: [],
         },
+        UserListTools: {
+            dataFactoryName: 'HomePage/Factories/userListTools:UserListToolsLoader',
+            dataFactoryArguments: {},
+            dependencies: [],
+        },
     }
 }

@@ -1,7 +1,14 @@
 import { TustenError } from '../../core/errors'
-import type { RpcRegistry } from '../rpc-registry'
+import { reviveValue, serializeValue, toPlainValue } from '../../entity/codec'
+import { isDataSet, isMemory, isQuery, isRecord, isRecordSet, isService } from '../../entity/guards'
+import { getWireType } from '../../entity/registry'
+import { isObjectValue } from '../../entity/wire'
+import type { RpcRegisteredMethod, RpcRegistry } from '../rpc-registry'
 import type { RpcContext, RpcMethodDefinition } from '../../types'
 import type { JsonRpcErrorPayload } from '../../core/errors'
+import { executeRpcMethod } from '../rpc-hooks'
+import { isRpcParameterDocs } from '../rpc-schema'
+import { validateRpcParams, validateRpcResult } from '../rpc-validate'
 
 /** JSON-RPC ID. */
 export type JsonRpcId = string | number | null
@@ -26,6 +33,103 @@ export const ERROR_CODES = {
     INTERNAL_ERROR: -32603,
     UNAUTHORIZED: -32001,
 } as const
+
+/** Результат подготовки параметров. */
+type PreparedParams = { ok: true; params: unknown } | { ok: false; issues: unknown; message?: string }
+
+/**
+ * Проверяет, что params содержат live-сущность или wire/`_type`-маркер.
+ *
+ * Схема валидирует plain-проекцию, а handler должен получить live-значение;
+ * для обычных plain-params сохраняем трансформации схемы.
+ *
+ * @param value params.
+ * @returns `true`, если нужен `reviveValue`.
+ */
+function containsEntityValue(value: unknown): boolean {
+    if (value === null || typeof value !== 'object') return false
+
+    if (isRecord(value) || isRecordSet(value) || isDataSet(value)) return true
+    if (isQuery(value) || isService(value) || isMemory(value)) return true
+
+    // Бренд-guards сужают `value` до `never` — дальше работаем с `unknown`.
+    const rest: unknown = value
+
+    if (isObjectValue(rest) && typeof rest._type === 'string') {
+        if (rest._type === 'function' || rest._type === 'dataset') return true
+        if (getWireType(rest._type)) return true
+    }
+
+    if (Array.isArray(rest)) return rest.some(containsEntityValue)
+
+    if (rest instanceof Map) {
+        for (const [key, item] of rest) {
+            if (containsEntityValue(key) || containsEntityValue(item)) return true
+        }
+        return false
+    }
+
+    if (rest instanceof Set) {
+        for (const item of rest) {
+            if (containsEntityValue(item)) return true
+        }
+        return false
+    }
+
+    if (isObjectValue(rest)) {
+        for (const item of Object.values(rest)) {
+            if (containsEntityValue(item)) return true
+        }
+    }
+
+    return false
+}
+
+/**
+ * Валидирует и оживляет параметры метода.
+ *
+ * Поддерживает новый docs-формат и legacy Standard Schema. Смешивать их
+ * нельзя: `params` — либо массив, либо схема.
+ *
+ * @param target зарегистрированный метод.
+ * @param raw сырые/живые параметры.
+ * @returns параметры для handler'а или issues.
+ */
+async function prepareParams(target: RpcRegisteredMethod, raw: unknown): Promise<PreparedParams> {
+    const spec = target.method.params
+
+    if (spec === undefined) {
+        try {
+            return { ok: true, params: reviveValue(raw) }
+        } catch (err) {
+            return { ok: false, issues: (err as Error).message }
+        }
+    }
+
+    if (isRpcParameterDocs(spec)) {
+        const { value, issues } = validateRpcParams(spec, raw, target.namedTypes)
+        if (issues.length > 0) return { ok: false, issues }
+        return { ok: true, params: value }
+    }
+
+    try {
+        // Стандартная схема (zod/valibot/arktype) не умеет в getters и
+        // прототипы: валидируем plain-проекцию записи/коллекции.
+        const plainParams = toPlainValue(raw)
+        const result = await spec['~standard'].validate(plainParams)
+        if ('issues' in result && result.issues) {
+            return { ok: false, issues: result.issues }
+        }
+        // Для wire/live-params handler получает живое значение, а не
+        // трансформированный схемой plain: иначе класс потеряется.
+        return {
+            ok: true,
+            params: containsEntityValue(raw) ? reviveValue(raw) : (result as { value: unknown }).value,
+        }
+    } catch (err) {
+        return { ok: false, issues: (err as Error).message }
+    }
+}
 
 /**
  * Обрабатывает один JSON-RPC запрос.
@@ -62,21 +166,8 @@ export async function processOne(
         return errorResponse(id, ERROR_CODES.INVALID_REQUEST, 'method must be a string')
     }
 
-    // System.Describe — встроенный метод (если включён в конфиге).
-    if (reqObj.method === 'System.Describe') {
-        const config = (globalThis as unknown as { __tustenRpcConfig?: { describe?: boolean } }).__tustenRpcConfig
-        if (config?.describe === false) {
-            return errorResponse(id, ERROR_CODES.METHOD_NOT_FOUND, 'Method "System.Describe" not found')
-        }
-        return {
-            jsonrpc: '2.0',
-            result: registry.describe(),
-            id,
-        }
-    }
-
     const method = registry.getMethod(reqObj.method)
-    if (!method || method.method.internal) {
+    if (!method || method.isService) {
         return errorResponse(id, ERROR_CODES.METHOD_NOT_FOUND, `Method "${reqObj.method}" not found`)
     }
 
@@ -85,48 +176,53 @@ export async function processOne(
         return errorResponse(id, ERROR_CODES.UNAUTHORIZED, authFail)
     }
 
-    let params: unknown = reqObj.params
-    if (method.method.params) {
-        try {
-            const result = await method.method.params['~standard'].validate(reqObj.params)
-            if ('issues' in result && result.issues) {
-                return errorResponse(id, ERROR_CODES.INVALID_PARAMS, 'Invalid params', result.issues)
-            }
-            params = (result as { value: unknown }).value
-        } catch (err) {
-            return errorResponse(id, ERROR_CODES.INVALID_PARAMS, 'Invalid params', (err as Error).message)
-        }
-    }
-
     // Сначала создаём контейнер, потом наполняем.
     // `call` рекурсивно ссылается на ctx — обходим TS2448.
     const ctx = {} as RpcContext
 
     ctx.requestId = requestId
+    // Прикладной `System.Describe` (или другой метод) может отдать описание
+    // реестра, не получая сам registry из framework'а.
+    ctx.describe = () => registry.describe()
     ctx.call = async <R = unknown>(m: string, p?: unknown): Promise<R> => {
         const target = registry.getMethod(m)
         if (!target) {
             throw new TustenError(`Method "${m}" not found`)
         }
-        let localParams: unknown = p
-        if (target.method.params) {
-            const result = await target.method.params['~standard'].validate(p)
-            if ('issues' in result && result.issues) {
-                throw new TustenError(`Invalid params for "${m}": ${JSON.stringify(result.issues)}`)
-            }
-            localParams = (result as { value: unknown }).value
+        const prepared = await prepareParams(target, p)
+        if (!prepared.ok) {
+            throw new TustenError(`Invalid params for "${m}": ${JSON.stringify(prepared.issues)}`)
         }
-        return (await target.method.handler(localParams, ctx)) as R
+        // `ctx.call` использует тот же hook-runner, что и внешний вызов.
+        return (await executeRpcMethod(target.fullName, target.method, prepared.params, ctx)) as R
     }
 
-    // Мержим extension (user, db, trace...).
+    // Мержим extension (user, db, trace...) до валидации/хуков: хуки уже
+    // должны видеть `ctx.user`/`ctx.db`.
     for (const [k, v] of Object.entries(extension)) {
         ;(ctx as Record<string, unknown>)[k] = v
     }
 
+    const prepared = await prepareParams(method, reqObj.params)
+    if (!prepared.ok) {
+        return errorResponse(id, ERROR_CODES.INVALID_PARAMS, 'Invalid params', prepared.issues, prepared.message)
+    }
+
     try {
-        const result = await method.method.handler(params, ctx)
-        return { jsonrpc: '2.0', result, id }
+        const result = await executeRpcMethod(method.fullName, method.method, prepared.params, ctx)
+
+        // В dev проверяем контракт результата; в prod не проходим по большим
+        // коллекциям. Ошибка контракта не ломает ответ клиенту.
+        if (process.env.NODE_ENV !== 'production' && method.method.result) {
+            const issues = validateRpcResult(method.method.result, result, method.namedTypes)
+            if (issues.length > 0) {
+                console.warn(`[tusten] RPC contract mismatch: ${method.fullName}`, issues)
+            }
+        }
+
+        // Live Record/RecordSet/Query/... → wire/маркеры; иначе JSON.stringify
+        // потерял бы поля и классы.
+        return { jsonrpc: '2.0', result: serializeValue(result, `$result.${reqObj.method}`), id }
     } catch (err) {
         console.error(`[tusten] RPC ${reqObj.method} error:`, err)
         const e = err as { message?: string; detail?: string }
@@ -202,6 +298,14 @@ function checkAuth(method: RpcMethodDefinition<unknown, unknown>, extension: Rec
 function errorResponse(id: JsonRpcId, code: number, message: string, data?: unknown, detail?: string): JsonRpcResponse {
     const error: JsonRpcError = { code, message }
     if (detail !== undefined) error.detail = detail
-    if (data !== undefined) error.data = data
+    if (data !== undefined) {
+        // error.data тоже может содержать wire/live-сущности (issues,
+        // контекст упавшего handler'а) — приводим к JSON-safe виду.
+        try {
+            error.data = serializeValue(data, '$error.data')
+        } catch {
+            error.data = data
+        }
+    }
     return { jsonrpc: '2.0', error, id }
 }

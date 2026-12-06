@@ -118,4 +118,114 @@ describe('resolveMeta', () => {
         )
         expect(m.title).toBe('Static')
     })
+
+    it('без document/head — поля не появляются', async () => {
+        const m = await resolveMeta(makeRoute({ title: 'T' }), router, 'http://x/', async () => null)
+        expect(m.document).toBeUndefined()
+        expect(m.head).toBeUndefined()
+    })
+
+    it('document: статика + метод, class склеивается', async () => {
+        const fn = vi.fn(async () => ({
+            document: { html: { class: 'theme-dark' }, body: { 'data-page': 'home' } },
+        }))
+        const m = await resolveMeta(
+            makeRoute({
+                document: { html: { class: 'app', 'data-app': '1' } },
+                getMetaCallback: 'x:y',
+            }),
+            router,
+            'http://x/',
+            async () => fn,
+        )
+        expect(m.document).toEqual({
+            html: { class: 'app theme-dark', 'data-app': '1' },
+            body: { 'data-page': 'home' },
+        })
+    })
+
+    it('head: links/fonts конкатенируются, favicon/noscript переопределяются', async () => {
+        const fn = vi.fn(async () => ({
+            head: {
+                favicon: '/dynamic.ico',
+                noscript: '<meta http-equiv="refresh" content="0;url=/no-js">',
+                links: [{ rel: 'canonical', href: '/dynamic' }],
+                fonts: [{ href: '/font-dynamic.woff2' }],
+            },
+        }))
+        const m = await resolveMeta(
+            makeRoute({
+                head: {
+                    favicon: '/static.ico',
+                    noscript: 'static',
+                    links: [{ rel: 'manifest', href: '/manifest.json' }],
+                    fonts: [{ href: '/font-static.woff2' }],
+                },
+                getMetaCallback: 'x:y',
+            }),
+            router,
+            'http://x/',
+            async () => fn,
+        )
+        expect(m.head?.favicon).toBe('/dynamic.ico')
+        expect(m.head?.noscript).toBe('<meta http-equiv="refresh" content="0;url=/no-js">')
+        expect(m.head?.links?.map((l) => l.rel)).toEqual(['manifest', 'canonical'])
+        expect(m.head?.fonts?.map((f) => f.href)).toEqual(['/font-static.woff2', '/font-dynamic.woff2'])
+    })
+
+    it('head: client.head — дефолт приложения, страница переопределяет favicon', async () => {
+        const m = await resolveMeta(
+            makeRoute({
+                head: {
+                    favicon: '/page.ico',
+                    links: [{ rel: 'canonical', href: '/page' }],
+                },
+                getMetaCallback: 'x:y',
+            }),
+            router,
+            'http://x/',
+            async () => async () => ({}),
+            {
+                favicon: '/global.ico',
+                noscript: 'global-noscript',
+                links: [{ rel: 'manifest', href: '/manifest.json' }],
+                fonts: [{ href: '/font-global.woff2' }],
+            },
+        )
+        expect(m.head?.favicon).toBe('/page.ico')
+        expect(m.head?.noscript).toBe('global-noscript')
+        expect(m.head?.links?.map((l) => l.rel)).toEqual(['manifest', 'canonical'])
+        expect(m.head?.fonts?.map((f) => f.href)).toEqual(['/font-global.woff2'])
+    })
+
+    it('head: без client.head и metaConfig.head — поля нет', async () => {
+        const m = await resolveMeta(makeRoute({ title: 'T' }), router, 'http://x/', async () => null, undefined)
+        expect(m.head).toBeUndefined()
+    })
+
+    it('head: глобальный client.head применяется, если у страницы своего нет', async () => {
+        const m = await resolveMeta(makeRoute({ title: 'T' }), router, 'http://x/', async () => null, {
+            favicon: '/global.ico',
+        })
+        expect(m.head).toEqual({ favicon: '/global.ico' })
+    })
+
+    it('ошибка метода не ломает статичный document/head', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const m = await resolveMeta(
+            makeRoute({
+                head: { favicon: '/static.ico' },
+                document: { body: { class: 'page' } },
+                getMetaCallback: 'x:y',
+            }),
+            router,
+            'http://x/',
+            async () => {
+                throw new Error('boom')
+            },
+        )
+        expect(warn).toHaveBeenCalled()
+        expect(m.head).toEqual({ favicon: '/static.ico' })
+        expect(m.document).toEqual({ html: {}, body: { class: 'page' } })
+    })
 })

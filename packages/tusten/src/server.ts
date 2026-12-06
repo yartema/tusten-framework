@@ -57,13 +57,34 @@ export { defineObject } from './core/define-object'
 export { scanRpcObjects } from './server/rpc-scanner'
 export { RpcRegistry } from './server/rpc-registry'
 export type { RpcRegisteredMethod } from './server/rpc-registry'
+export { registerRpcType, describeRpcTypeDoc } from './server/rpc-types'
+export type { RpcTypeHandler, RpcTypeValidateContext } from './types'
 // RPC — типы, которые прикладник использует в *.meta.ts.
 export type {
     RpcContext,
     RpcObjectDefinition,
     RpcMethodDefinition,
+    RpcMethodDescription,
+    RpcObjectDescription,
+    RpcDescription,
     RpcParamsSchema,
     AuthRequirement,
+    RpcObjectMeta,
+    RpcMethodMeta,
+    RpcParameterMeta,
+    RpcFieldMeta,
+    RpcResultMeta,
+    RpcTypeExtensions,
+    RpcUnknownFieldsPolicy,
+    RpcKnownTypeDoc,
+    RpcTypeDoc,
+    RpcFieldDoc,
+    RpcParameterDoc,
+    RpcResultDoc,
+    RpcValidationIssue,
+    RpcHookContext,
+    RpcBeforeHook,
+    RpcAfterHook,
     RpcOptions,
     ResolvedRpcOptions,
     RpcExecutor,

@@ -5,12 +5,16 @@
  *
  * Жизненный цикл:
  *   1. Создаётся (например, Loader'ом) — `_state === undefined`.
- *   2. `hydrate(result)` — единожды, `_state = _initState(result)`.
+ *   2. `hydrate(result)` — сервер: `_state = _initState(result)`.
+ *      `hydrateFromState(plain)` — клиент: без `_initState`, из wire/маркеров.
  *   3. Подписчики через `subscribe`, чтение через `state`.
  *   4. `setState` — патч (мерж для объектов) + notify.
  *   5. `reset` — возврат к `_initialState`.
  *   6. `destroy()` — очистка подписчиков и состояния (при навигации).
  */
+
+import { assertLiveState, restoreFromPlain, serializeValue } from '../../entity/codec'
+import type { TustenError } from '../../core/errors'
 
 /** Слушатель изменений. */
 export type SliceListener = () => void
@@ -77,19 +81,21 @@ export abstract class AbstractSlice<TState> {
     /** Флаг: слайс уничтожен (`setState`/`subscribe` больше не работают). */
     protected _destroyed: boolean = false
 
+    /** Версия: растёт на каждой нотификации (для `useSyncExternalStore`). */
+    protected _version: number = 0
+
     /** Подписчики. */
     protected listeners: Set<SliceListener> = new Set()
 
     /**
      * Преобразование результата `loadData` в state.
      *
-     * Абстрактный — наследник решает, что достать из result. В `Slice` —
-     * identity. Прикладной слайс может обогатить state (computed, методы).
+     * Вызывается **только на сервере** (SSR/SPA-prefetch). На клиенте state
+     * восстанавливается из `getPlain()` через `hydrateFromState`, поэтому
+     * функции/источники/computed не пересоздаются.
      *
      * `config` — `dataFactoryArguments` фабрики (статические аргументы из
-     * `getConfig`). Он сериализуется в `__ROOT_STATE_STR__`, поэтому
-     * `_initState` получает одно и то же и на сервере, и при гидратации
-     * на клиенте.
+     * `getConfig`).
      *
      * @param result результат `loadData`.
      * @param config аргументы фабрики (`dataFactoryArguments`).
@@ -98,24 +104,80 @@ export abstract class AbstractSlice<TState> {
     protected abstract _initState(result: unknown, config?: unknown): TState
 
     /**
+     * Начальное состояние, если `loadData`/state отсутствуют.
+     *
+     * Используется `ListSlice`/`ItemSlice` (пустой `RecordSet`/`null`) и
+     * `hydrateFromState`, когда сериализованного state нет.
+     *
+     * @returns начальное состояние.
+     */
+    protected _getInitialState(): TState | undefined {
+        return undefined
+    }
+
+    /**
      * Инициализация state результатом `loadData`.
      *
      * Вызывается Loader'ом один раз на экземпляр. Повторный вызов — ошибка.
+     * `_initState` — последняя точка, где можно вернуть `DataSet`; в state
+     * он не попадает (`assertLiveState` бросает `TustenError`).
      *
      * @param result результат `loadData`.
      * @param config аргументы фабрики (`dataFactoryArguments`).
-     * @throws {Error} если hydrate уже вызывался.
+     * @throws {Error} если hydrate/hydrateFromState уже вызывался.
+     * @throws {TustenError} если `_initState` вернул `DataSet` или сырой wire.
      */
     hydrate(result: unknown, config?: unknown): void {
-        if (this._hydrated) {
-            throw new Error('Slice: hydrate уже вызывался. Используй setState.')
-        }
+        this._assertNotHydrated()
+
+        const initialized = this._initState(result, config)
+        const state = initialized === undefined ? this._getInitialState() : initialized
+        assertLiveState(state, 'hydrate')
+
         this._hydrated = true
-        this._state = this._initState(result, config)
+        this._state = restoreFromPlain<TState>(state)
         if (this._initialState === undefined) {
             this._initialState = this._state
         }
         this.notify()
+    }
+
+    /**
+     * Гидратация state на клиенте — **без** повторного `_initState`.
+     *
+     * В HTML приезжает `slice.getPlain()` (wire/`_type`-маркеры); здесь он
+     * превращается в live-значения, а функции/`Service`/`Memory`
+     * восстанавливаются из реестров, а не пересоздаются.
+     *
+     * @param plain сериализованный state слайса.
+     * @param config аргументы фабрики (резерв; `_initState` не вызывается).
+     * @throws {Error} если hydrate/hydrateFromState уже вызывался.
+     * @throws {TustenError} если в state попал `DataSet`.
+     */
+    hydrateFromState(plain: unknown, config?: unknown): void {
+        this._assertNotHydrated()
+        void config
+
+        const state = plain === undefined ? this._getInitialState() : restoreFromPlain<TState>(plain)
+        assertLiveState(state, 'hydrateFromState')
+
+        this._hydrated = true
+        this._state = state
+        if (this._initialState === undefined) {
+            this._initialState = state
+        }
+        this.notify()
+    }
+
+    /**
+     * Проверяет, что hydrate ещё не выполнялся.
+     *
+     * @throws {Error} если state уже инициализирован.
+     */
+    private _assertNotHydrated(): void {
+        if (this._hydrated) {
+            throw new Error('Slice: hydrate уже вызывался. Используй setState.')
+        }
     }
 
     /**
@@ -148,6 +210,28 @@ export abstract class AbstractSlice<TState> {
      */
     getServerSnapshot(): TState {
         return this.state
+    }
+
+    /**
+     * Версия state: растёт на hydrate/setState/reset.
+     *
+     * @returns монотонно растущее число.
+     */
+    getVersion(): number {
+        return this._version
+    }
+
+    /**
+     * Plain-представление state для `__ROOT_STATE_STR__`.
+     *
+     * Live-`Record`/`RecordSet` становятся wire, `Query`/`Service`/`Memory`
+     * и функции — `_type`-маркерами, `DataSet` — ошибка.
+     *
+     * @returns JSON-safe state (wire/маркеры).
+     * @throws {TustenError} если в state попал `DataSet` или незарегистрированная функция.
+     */
+    getPlain(): unknown {
+        return serializeValue(this._state, '$state')
     }
 
     /**
@@ -243,8 +327,9 @@ export abstract class AbstractSlice<TState> {
         this.destroy()
     }
 
-    /** Оповещает подписчиков. */
+    /** Оповещает подписчиков и увеличивает версию. */
     protected notify(): void {
+        this._version += 1
         for (const l of this.listeners) l()
     }
 }

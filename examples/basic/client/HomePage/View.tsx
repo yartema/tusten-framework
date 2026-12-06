@@ -1,19 +1,26 @@
 import { useState, type JSX, type ReactNode } from 'react'
-import { Button } from '../shared/Button'
+import { Button } from 'components/Button'
 import {
+    useRecordSet,
     useSlice,
     useStrictSlice,
     useNavigation,
+    useQueryState,
+    useHistoryState,
     Link,
+    Image,
     usePageMeta,
     getLocale,
     setLocale,
     template,
 } from '@tusten/core/client'
-import type { UserListSlice } from './Factories/usersList'
-import type { UserInfoSlice } from '../User/loaders/userInfo'
-import { Service } from '@tusten/core'
-import { usersService } from './Factories/usersList'
+import type { UserListToolsSlice } from 'HomePage/Factories/userListTools'
+import type { UserInfoSlice } from 'User/loaders/userInfo'
+import type { User as UserData } from 'shared/users'
+import { RecordSet, Service, href } from '@tusten/core'
+import type { Record as EntityRecord } from '@tusten/core'
+import { User as UserRecord } from 'User/Record/User'
+import { usersService } from 'HomePage/Factories/usersList'
 import rk from 'i18n!HomePage'
 
 /**
@@ -27,7 +34,8 @@ const SWITCHER_LOCALES = ['ru', 'en'] as const
  *
  * Демонстрирует:
  *   - `useStrictSlice` — гарантированный слайс (`userInfo` в deps);
- *   - `useSlice` — page-слайс `UserList` (может быть undefined);
+ *   - `useRecordSet` — live-список `UserList` (ListSlice + Service);
+ *   - `useSlice` — вспомогательный слайс с `Memory` и функцией в state;
  *   - API-запрос через `fetch('/api/ping')`;
  *   - `useNavigation` + `<Link>` для навигации и перезагрузки данных.
  *
@@ -41,14 +49,22 @@ export function View(): JSX.Element {
         meta: [{ name: 'description', content: 'Home page of tusten demo' }],
     })
 
-    const list = useSlice<UserListSlice>('UserList')
-    const listState = list?.state
+    const list = useRecordSet<UserData>('UserList')
+    const tools = useSlice<UserListToolsSlice>('UserListTools')
 
     const nav = useNavigation()
     const path = nav.pathname
 
+    // URL как состояние UI: таб и модалка живут в query, back их закрывает.
+    const [tab, setTab] = useQueryState('tab', { defaultValue: 'overview' })
+    const [modalId, setModalId] = useQueryState('modal')
+    const history = useHistoryState()
+    const blogHref = href('blog', { slug: 'hello' })
+
     const [apiResult, setApiResult] = useState<string | null>(null)
     const [apiLoading, setApiLoading] = useState(false)
+    const [wireResult, setWireResult] = useState<string | null>(null)
+    const [wireLoading, setWireLoading] = useState(false)
 
     /**
      * Дёргает `/api/ping` и показывает результат.
@@ -73,11 +89,54 @@ export function View(): JSX.Element {
         }
     }
 
+    /**
+     * Отправляет `Record` и `RecordSet` в JSON-RPC `Users.Save`.
+     *
+     * `Record.fromObject` и `RecordSet.fromArray` строят live-сущности из
+     * обычных объектов; `Service.call` сериализует их в wire.
+     */
+    const sendWireDemo = async (): Promise<void> => {
+        setWireLoading(true)
+        setWireResult(null)
+        try {
+            const payload = {
+                user: UserRecord.fromObject({ id: 9001, name: 'record-from-object' }),
+                users: RecordSet.fromArray<UserData>(
+                    [
+                        { id: 9002, name: 'set-user-1' },
+                        { id: 9003, name: 'set-user-2' },
+                    ],
+                    { record: UserRecord },
+                ),
+            }
+            const result = await usersService.call<{
+                user: EntityRecord<UserData>
+                users: RecordSet<UserData>
+            }>('Save', payload, { cache: 0 })
+            setWireResult(
+                `Record #${result.user.get('id')} ${result.user.get('name')} · RecordSet: ${result.users.getCount()}`,
+            )
+        } catch (err) {
+            setWireResult(`error: ${(err as Error).message}`)
+        } finally {
+            setWireLoading(false)
+        }
+    }
+
     return (
         <div className="space-y-8">
             <section>
                 <h1 className="text-4xl font-bold tracking-tight text-slate-900">tusten demo</h1>
                 <p className="mt-2 text-slate-600">React 19 · Fastify · Vite · SSR + SPA · Tailwind</p>
+                <Image
+                    src="/images/demo-cover.png"
+                    alt="tusten — responsive images"
+                    width={1600}
+                    height={900}
+                    sizes="(min-width: 768px) 50vw, 100vw"
+                    priority
+                    className="mt-5 w-full max-w-3xl rounded-xl border border-slate-200 shadow-sm"
+                />
             </section>
 
             <div className="grid gap-5 md:grid-cols-2">
@@ -103,15 +162,15 @@ export function View(): JSX.Element {
                     </div>
                 </Card>
 
-                <Card title="UserList" badge="useSlice" badgeHint="page · may be undefined">
-                    {listState ? (
+                <Card title="UserList" badge="useRecordSet" badgeHint="page · ListSlice + Service">
+                    {list ? (
                         <div className="flex flex-col gap-2">
                             <p className="text-sm text-slate-500">
                                 {template(
                                     rk(
                                         '{n, plural, one {# пользователь} few {# пользователя} many {# пользователей} other {# пользователя}}',
                                     ),
-                                    { n: listState.total },
+                                    { n: list.getCount() },
                                 )}
                                 :
                             </p>
@@ -123,22 +182,34 @@ export function View(): JSX.Element {
                                     {`${rk('Изменить имя')} user`}
                                 </button>
                                 <button
-                                    onClick={() => list?.setState({ total: 895632 })}
+                                    onClick={() => list.at(0)?.set('name', `edited-${Date.now()}`)}
                                     className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
                                 >
-                                    {`${rk('Изменить')} total`}
+                                    {`${rk('Изменить')} record`}
+                                </button>
+                                <button
+                                    onClick={() => tools?.state.reload()}
+                                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                                >
+                                    {`${rk('перезагрузить')}()`}
                                 </button>
                             </div>
                             <div className="mt-3 flex flex-wrap gap-1">
-                                {listState.users.slice(0, 10).map((u) => (
-                                    <span
-                                        key={u.id}
-                                        className="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-600"
-                                    >
-                                        #{u.id}
-                                    </span>
-                                ))}
+                                {list
+                                    .getItems()
+                                    .slice(0, 10)
+                                    .map((u) => (
+                                        <span
+                                            key={u.id}
+                                            className="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-600"
+                                        >
+                                            #{u.id} {u.name}
+                                        </span>
+                                    ))}
                             </div>
+                            <p className="mt-2 text-xs text-slate-500">
+                                Memory (local): {tools?.state.local.getData().length ?? 0} записей
+                            </p>
                         </div>
                     ) : (
                         <p className="text-slate-500">Loading…</p>
@@ -181,11 +252,38 @@ export function View(): JSX.Element {
                     </div>
                 </Card>
 
+                <Card title="JSON-RPC wire" badge="Record + RecordSet" badgeHint="Service.call · fromObject/fromArray">
+                    <p className="text-sm text-slate-500">
+                        Отправляет live-<code className="font-mono">Record</code> и{' '}
+                        <code className="font-mono">RecordSet</code> в <code className="font-mono">Users.Save</code>.
+                        Сервер получает их как live-сущности, ответ снова приходит wire'ом.
+                    </p>
+                    <button
+                        onClick={() => void sendWireDemo()}
+                        disabled={wireLoading}
+                        className="mt-3 rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
+                    >
+                        {wireLoading ? 'Sending…' : 'Send Record + RecordSet'}
+                    </button>
+                    {wireResult && (
+                        <code className="mt-3 block rounded-md bg-slate-900 px-3 py-2 font-mono text-xs text-emerald-300">
+                            {wireResult}
+                        </code>
+                    )}
+                </Card>
+
                 <Card title="Router" badge="useNavigation">
                     <p className="text-sm text-slate-500">current path:</p>
                     <code className="mt-1 inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-sm text-slate-700">
                         {path}
                     </code>
+                    <p className="mt-2 text-xs text-slate-500">
+                        query: <code className="font-mono">{JSON.stringify(nav.query)}</code>
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                        history:{' '}
+                        <code className="font-mono">{history ? `#${history.idx} ${history.key}` : 'null'}</code>
+                    </p>
                     <div className="mt-3 flex flex-wrap gap-2">
                         <Link
                             href="/about"
@@ -200,14 +298,14 @@ export function View(): JSX.Element {
                             → About (push)
                         </button>
                         <Link
-                            href="/blog/hello"
+                            href={blogHref}
                             prefetch
                             className="rounded-md bg-slate-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
                         >
-                            → /blog/hello
+                            → {blogHref}
                         </Link>
                         <button
-                            onClick={() => listState?.reload()}
+                            onClick={() => tools?.state.reload()}
                             className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
                         >
                             {`${rk('перезагрузить')}()`}
@@ -225,6 +323,62 @@ export function View(): JSX.Element {
                             {`${rk('nav.reload')}({ remount: true })`}
                         </button>
                     </div>
+                </Card>
+
+                <Card title="URL state" badge="useQueryState" badgeHint="query · back closes">
+                    <div className="flex flex-wrap gap-2">
+                        {['overview', 'users', 'posts'].map((value) => (
+                            <button
+                                key={value}
+                                onClick={() => setTab(value)}
+                                className={
+                                    'rounded-md px-3 py-1.5 text-sm font-medium transition ' +
+                                    (tab === value
+                                        ? 'bg-indigo-600 text-white'
+                                        : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50')
+                                }
+                            >
+                                {value}
+                            </button>
+                        ))}
+                        <button
+                            onClick={() => setTab(undefined)}
+                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                            tab = —
+                        </button>
+                    </div>
+                    <p className="mt-3 text-sm text-slate-500">
+                        tab: <code className="font-mono">{tab}</code>
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                            onClick={() => setModalId('demo')}
+                            className="rounded-md bg-slate-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+                        >
+                            open modal
+                        </button>
+                        <button
+                            onClick={() =>
+                                void nav.setQuery({ from: 'home', stale: undefined }, { history: 'replace' })
+                            }
+                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                            {`setQuery({ from: 'home' })`}
+                        </button>
+                    </div>
+                    {modalId && (
+                        <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-900">
+                            Modal <code className="font-mono">{modalId}</code> открыта по URL. Back или крестик её
+                            закроет.
+                            <button
+                                onClick={() => setModalId(undefined)}
+                                className="ml-3 rounded bg-indigo-600 px-2 py-0.5 text-xs font-medium text-white hover:bg-indigo-700"
+                            >
+                                close
+                            </button>
+                        </div>
+                    )}
                 </Card>
                 <Card title="i18n" badge="setLocale" badgeHint="cookie + reload">
                     <p className="text-sm text-slate-500">

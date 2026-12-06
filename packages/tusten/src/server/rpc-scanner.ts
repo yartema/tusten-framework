@@ -1,8 +1,9 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createJitiForFile } from '../utils/project-jiti'
 import { TustenError } from '../core/errors'
 import type { RpcObjectDefinition } from '../types'
+import { normalizeRpcObject } from './rpc-schema'
 
 /**
  * Рекурсивно собирает `*.meta.ts` / `*.meta.js` в каталоге.
@@ -39,7 +40,7 @@ async function collectMetaFiles(dir: string): Promise<string[]> {
  * нет — возвращает пустой массив.
  *
  * @param serverDir абсолютный путь до `serverDir`.
- * @param projectDir корень проекта (для `paths` из tsconfig); по умолчанию — родитель `serverDir`.
+ * @param projectDir корень проекта (для `baseUrl`/`paths` из side-tsconfig); по умолчанию — родитель `serverDir`.
  * @returns массив определений.
  * @throws {TustenError} если структура файла невалидна.
  */
@@ -47,10 +48,13 @@ export async function scanRpcObjects(serverDir: string, projectDir?: string): Pr
     const files = await collectMetaFiles(serverDir)
     if (files.length === 0) return []
 
-    const jiti = createProjectJiti(projectDir ?? path.dirname(serverDir), { jsx: true })
+    const projectRoot = projectDir ?? path.dirname(serverDir)
     const result: RpcObjectDefinition[] = []
 
     for (const abs of files) {
+        // Конфиг — по фактическому пути meta-файла: сторона может быть вложена
+        // в подкаталог со своим tsconfig.
+        const jiti = createJitiForFile(projectRoot, abs, { jsx: true })
         const mod = (await jiti.import(abs)) as Record<string, unknown>
         const def = mod.default
 
@@ -62,8 +66,13 @@ export async function scanRpcObjects(serverDir: string, projectDir?: string): Pr
         if (typeof obj.name !== 'string') {
             throw new TustenError(`RPC meta file "${abs}": missing "name"`)
         }
-        if (!obj.methods || typeof obj.methods !== 'object') {
-            throw new TustenError(`RPC meta file "${abs}" (${obj.name}): missing "methods"`)
+
+        // Валидация имён/alias'ов, JSON-safe meta и зарегистрированных
+        // прикладных типов — на этапе загрузки `*.meta.ts`.
+        try {
+            normalizeRpcObject(obj)
+        } catch (err) {
+            throw new TustenError(`RPC meta file "${abs}" (${obj.name}): ${(err as Error).message}`)
         }
 
         result.push(obj)

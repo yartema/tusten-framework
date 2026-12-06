@@ -163,11 +163,16 @@ export function createAssetResolver(options: AssetResolverOptions): AssetResolve
     /**
      * CSS страницы в dev: обход исходников от шаблона, layouts и root controller.
      *
+     * @param mode режим (`spa` добавляет CSS заглушки SPA-шела).
      * @param route маршрут.
      * @param layoutChain цепочка layout-спек.
      * @returns HTML-строка.
      */
-    const cssLinksDev = (route: TustenRoute | null, layoutChain: readonly string[] | undefined): string => {
+    const cssLinksDev = (
+        mode: 'ssr' | 'spa',
+        route: TustenRoute | null,
+        layoutChain: readonly string[] | undefined,
+    ): string => {
         const hrefs = [...devGlobalCss]
 
         // Root controller рендерится на всех страницах (включая 404), поэтому его
@@ -175,6 +180,12 @@ export function createAssetResolver(options: AssetResolverOptions): AssetResolve
         const directFiles: string[] = []
         const rootSpec = config.client.root.component
         if (rootSpec) directFiles.push(path.resolve(clientDir, fileOfSpec(rootSpec)))
+
+        // Заглушка SPA-шела видна только в SPA-режиме: её CSS не нужен на SSR-страницах.
+        const spaShellSpec = config.client.spaShell.component
+        if (mode === 'spa' && spaShellSpec) {
+            directFiles.push(path.resolve(clientDir, fileOfSpec(spaShellSpec)))
+        }
 
         if (route) {
             directFiles.push(path.resolve(clientDir, route.contentConfig.workspaceConfig.template.split(':')[0]))
@@ -240,7 +251,7 @@ export function createAssetResolver(options: AssetResolverOptions): AssetResolve
 
     return {
         cssLinks({ mode, route, layoutChain }) {
-            if (isDev) return cssLinksDev(route, layoutChain)
+            if (isDev) return cssLinksDev(mode, route, layoutChain)
             return cssLinksProd(mode, route, layoutChain)
         },
 

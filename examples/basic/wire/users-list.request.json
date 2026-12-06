@@ -1,0 +1,15 @@
+{
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "Users.List",
+    "params": {
+        "Filter": {},
+        "Sorting": [],
+        "Navigation": {
+            "Offset": 0,
+            "HasMore": true,
+            "Limit": 2
+        },
+        "AdditionalFields": []
+    }
+}

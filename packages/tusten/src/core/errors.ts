@@ -63,4 +63,22 @@ export class RpcError extends TustenError {
     get data(): unknown {
         return this.rpcError.data
     }
+
+    /**
+     * Проверяет код JSON-RPC ошибки.
+     *
+     * Используйте `error.is(code)` вместо `instanceof`: SSR может разложить
+     * класс по разным чанкам, и проверка класса перестанет работать.
+     *
+     * @param code ожидаемый код (`-32001`, ...).
+     * @returns `true`, если код совпадает.
+     *
+     * @example
+     * ```ts
+     * if (error instanceof RpcError && error.is(-32001)) { ... }
+     * ```
+     */
+    is(code: number): boolean {
+        return this.rpcError.code === code
+    }
 }

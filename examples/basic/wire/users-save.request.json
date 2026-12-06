@@ -1,0 +1,31 @@
+{
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "Users.Save",
+    "params": {
+        "user": {
+            "_type": "record",
+            "d": [9001, "record-from-object"],
+            "s": [
+                { "n": "id", "t": "Число целое" },
+                { "n": "name", "t": "Строка" }
+            ],
+            "f": 0,
+            "n": false,
+            "del": false,
+            "_entity": "User"
+        },
+        "users": {
+            "_type": "recordset",
+            "d": [
+                [9002, "set-user-1"],
+                [9003, "set-user-2"]
+            ],
+            "s": [
+                { "n": "id", "t": "Число целое" },
+                { "n": "name", "t": "Строка" }
+            ],
+            "_record": "User"
+        }
+    }
+}

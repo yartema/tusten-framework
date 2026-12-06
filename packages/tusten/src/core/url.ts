@@ -75,12 +75,19 @@ export function compilePath(pattern: string): {
     }
     const segments = pattern.split('/').filter(Boolean)
     const paramNames: string[] = []
+    // Одинаковые имена в одной маске делают matchRoute неоднозначным:
+    // без проверки последнее значение молча затирало бы предыдущее.
+    const seen = new Set<string>()
     const parts = segments.map((seg) => {
         if (seg.startsWith(':')) {
             const name = seg.slice(1)
             if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
                 throw new Error(`Invalid param name "${name}" in pattern "${pattern}"`)
             }
+            if (seen.has(name)) {
+                throw new Error(`Duplicate param "${name}" in pattern "${pattern}"`)
+            }
+            seen.add(name)
             paramNames.push(name)
             return '([^/]+)'
         }
@@ -111,6 +118,7 @@ export function compileRoute(
 
     const parts: string[] = []
     const paramNames: string[] = []
+    const seen = new Set<string>()
 
     for (const seg of idSegments(route, byId)) {
         parts.push(escapeRegex(seg))
@@ -124,14 +132,23 @@ export function compileRoute(
                 if (!body) {
                     throw new Error(`Empty regex in slug for route "${route.id}": "${s}"`)
                 }
+                const name = ri === 0 ? 'slug' : `slug${ri}`
+                if (seen.has(name)) {
+                    throw new Error(`Duplicate param "${name}" in slug for route "${route.id}"`)
+                }
+                seen.add(name)
                 parts.push(`(${body})`)
-                paramNames.push(ri === 0 ? 'slug' : `slug${ri}`)
+                paramNames.push(name)
                 ri++
             } else if (s.startsWith(':')) {
                 const name = s.slice(1)
                 if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
                     throw new Error(`Invalid param name "${name}" in slug for route "${route.id}"`)
                 }
+                if (seen.has(name)) {
+                    throw new Error(`Duplicate param "${name}" in slug for route "${route.id}"`)
+                }
+                seen.add(name)
                 parts.push('([^/]+)')
                 paramNames.push(name)
             } else {
@@ -141,6 +158,24 @@ export function compileRoute(
     }
 
     return { regexSource: '^/' + parts.join('/') + '$', paramNames }
+}
+
+/**
+ * Безопасно декодирует URL-сегмент.
+ *
+ * `decodeURIComponent` бросает `URIError` на битом percent-encoding. Для
+ * маршрутизации это не ошибка сервера: такой URL просто не матчится (404),
+ * а не роняет SSR/навигацию.
+ *
+ * @param value сырой сегмент из regex.
+ * @returns декодированное значение или `null`.
+ */
+function safeDecode(value: string): string | null {
+    try {
+        return decodeURIComponent(value)
+    } catch {
+        return null
+    }
 }
 
 /**
@@ -156,13 +191,21 @@ export function matchRoute(
 ): { routeId: string; params: Record<string, string> } | null {
     for (const r of compiled) {
         const m = new RegExp(r.regexSource).exec(url)
-        if (m) {
-            const params: Record<string, string> = {}
-            for (let i = 0; i < r.paramNames.length; i++) {
-                params[r.paramNames[i]] = decodeURIComponent(m[i + 1])
+        if (!m) continue
+
+        const params: Record<string, string> = {}
+        let valid = true
+        for (let i = 0; i < r.paramNames.length; i++) {
+            const decoded = safeDecode(m[i + 1])
+            if (decoded === null) {
+                // Битая кодировка не должна выбирать «полу-маршрут»: пробуем
+                // следующий паттерн, а если их нет — вернём null (404).
+                valid = false
+                break
             }
-            return { routeId: r.id, params }
+            params[r.paramNames[i]] = decoded
         }
+        if (valid) return { routeId: r.id, params }
     }
     return null
 }

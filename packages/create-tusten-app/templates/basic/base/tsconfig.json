@@ -13,11 +13,7 @@
         "resolveJsonModule": true,
         "isolatedModules": true,
         "forceConsistentCasingInFileNames": true,
-        "types": ["node"],
-        "paths": {
-            "@/*": ["./client/*"],
-            "@server/*": ["./server/*"]
-        }
+        "types": ["node"]
     },
-    "include": ["tusten.config.ts", "client/**/*.ts", "client/**/*.tsx", "server/**/*.ts"]
+    "include": ["tusten.config.ts"]
 }

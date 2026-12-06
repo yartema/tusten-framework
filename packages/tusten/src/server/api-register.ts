@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { ServerPluginDef, ServerRoute } from '../types'
 import { TustenError } from '../core/errors'
 import { fileExists } from '../utils/fs'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createJitiForFile } from '../utils/project-jiti'
 
 /** Контекст handler'а API-роута. */
 export interface ApiRouteContext {
@@ -36,7 +36,7 @@ export type ApiMiddlewareHandler = (params: Record<string, unknown>, ctx: ApiMid
  *
  * @param fastify Fastify-инстанс.
  * @param plugins загруженные плагины (в нужном порядке).
- * @param projectDir корень проекта (для `paths` из tsconfig).
+ * @param projectDir корень проекта (для `baseUrl`/`paths` из side-tsconfig).
  * @throws {TustenError} если default-экспорт не функция.
  */
 export async function registerServerPlugins(
@@ -44,9 +44,8 @@ export async function registerServerPlugins(
     plugins: ServerPluginDef[],
     projectDir: string,
 ): Promise<void> {
-    const jiti = createProjectJiti(projectDir)
-
     for (const plugin of plugins) {
+        const jiti = createJitiForFile(projectDir, plugin.path)
         const mod = (await jiti.import(plugin.path)) as Record<string, unknown>
         const fn = mod.default
         if (typeof fn !== 'function') {
@@ -75,15 +74,13 @@ export async function registerServerRoutes(
     routes: ServerRoute[],
     projectDir: string,
 ): Promise<void> {
-    const jiti = createProjectJiti(projectDir)
-
     for (const route of routes) {
         fastify.route({
             method: route.method,
             url: route.path,
             async preHandler(request, reply) {
                 for (const mw of route.middleware ?? []) {
-                    const fn = await loadHandlerFunction(mw.handler, projectDir, jiti, `middleware "${mw.id}"`)
+                    const fn = await loadHandlerFunction(mw.handler, projectDir, `middleware "${mw.id}"`)
                     const result = await (fn as ApiMiddlewareHandler)(mw.params ?? {}, {
                         request,
                         reply,
@@ -95,7 +92,6 @@ export async function registerServerRoutes(
                 const fn = await loadHandlerFunction(
                     route.handler,
                     projectDir,
-                    jiti,
                     `route handler "${route.method} ${route.path}"`,
                 )
                 const result = await (fn as ApiRouteHandler)(route.params ?? {}, {
@@ -115,17 +111,11 @@ export async function registerServerRoutes(
  *
  * @param spec спека модуля.
  * @param projectDir корень проекта.
- * @param jiti инстанс jiti.
  * @param label описание для ошибок.
  * @returns загруженная функция.
  * @throws {TustenError} если файл не найден или экспорт не функция.
  */
-async function loadHandlerFunction(
-    spec: string,
-    projectDir: string,
-    jiti: import('jiti').Jiti,
-    label: string,
-): Promise<unknown> {
+async function loadHandlerFunction(spec: string, projectDir: string, label: string): Promise<unknown> {
     const [file, exportName] = spec.split(':')
     const base = path.resolve(projectDir, file)
     let abs: string | null = null
@@ -138,6 +128,9 @@ async function loadHandlerFunction(
     if (!abs) {
         throw new TustenError(`Module not found for ${label}: ${spec}`)
     }
+    // Конфиг выбираем по фактическому пути: handler может лежать во вложенном
+    // каталоге со своим tsconfig.
+    const jiti = createJitiForFile(projectDir, abs)
     const mod = (await jiti.import(abs)) as Record<string, unknown>
     const fn = exportName ? mod[exportName] : mod.default
     if (typeof fn !== 'function') {

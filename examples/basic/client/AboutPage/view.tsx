@@ -1,8 +1,8 @@
 import type { JSX, ReactNode } from 'react'
 import { useSlice, useStrictSlice, usePathname, useQuery, useParams, useRouter, Link } from '@tusten/core/client'
-import type { UserInfoSlice } from '../User/loaders/userInfo'
-import type { StatsSlice } from './Factories/stats'
-import './view.css'
+import type { UserInfoSlice } from 'User/loaders/userInfo'
+import type { StatsSlice } from 'AboutPage/Factories/stats'
+import 'AboutPage/view.css'
 
 /**
  * Страница About.
@@ -86,6 +86,7 @@ export function View(): JSX.Element {
                             'Prod build (tusten build/start)',
                             'Tailwind v4',
                             'Link / router.push / back',
+                            'Image / responsive srcset',
                         ].map((f) => (
                             <li key={f} className="flex items-center gap-2 text-slate-700">
                                 <span className="tusten-pulse text-emerald-500">●</span>

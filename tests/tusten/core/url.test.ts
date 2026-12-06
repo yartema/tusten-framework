@@ -60,6 +60,10 @@ describe('compilePath', () => {
         const { regexSource } = compilePath('/a.b')
         expect(regexSource).toBe('^/a\\.b$')
     })
+
+    it('бросает на дубль имени параметра', () => {
+        expect(() => compilePath('/x/:id/:id')).toThrow(/Duplicate param "id"/)
+    })
 })
 
 describe('computePath', () => {
@@ -137,6 +141,16 @@ describe('compileRoute', () => {
         const route = makeRoute({ id: 'x', slug: [':1bad'] })
         expect(() => compileRoute(route, new Map([[route.id, route]]))).toThrow(/Invalid param name/)
     })
+
+    it('бросает на дубль именованного slug-параметра', () => {
+        const route = makeRoute({ id: 'x', slug: [':id', ':id'] })
+        expect(() => compileRoute(route, new Map([[route.id, route]]))).toThrow(/Duplicate param "id"/)
+    })
+
+    it('бросает на коллизию regex-slug и именованного параметра', () => {
+        const route = makeRoute({ id: 'x', slug: ['/regex:[0-9]+', ':slug'] })
+        expect(() => compileRoute(route, new Map([[route.id, route]]))).toThrow(/Duplicate param "slug"/)
+    })
 })
 
 describe('matchRoute', () => {
@@ -186,5 +200,10 @@ describe('matchRoute', () => {
             routeId: 'blog',
             params: { slug: 'hello world' },
         })
+    })
+
+    it('не бросает на битом percent-encoding и не матчит маршрут', () => {
+        expect(() => matchRoute('/blog/%E0%A4%A', compiled)).not.toThrow()
+        expect(matchRoute('/blog/%E0%A4%A', compiled)).toBeNull()
     })
 })

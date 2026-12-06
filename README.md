@@ -12,7 +12,7 @@
 
 **tusten** — мета-фреймворк уровня Nuxt/Next, который собирается из трёх проверенных инструментов: React, Fastify, Vite. Устанавливается как зависимость, сканирует `client/`, строит карту маршрутов, поднимает сервер с SSR/SPA и JSON-RPC 2.0 — без магии, без RSC, без Server Actions.
 
-> ⚠️ **Beta (`@tusten/core@0.2.0-beta.7`).**
+> ⚠️ **Beta (`@tusten/core@0.2.0-beta.8`).**
 >
 > - Новый проект: `npm create tusten-app@latest my-app` (или `pnpm create tusten-app my-app`)
 > - Установка в существующий проект: `pnpm add @tusten/core@beta`
@@ -20,7 +20,7 @@
 > - Bin: `tusten dev`, `tusten build`, `tusten start`, `tusten inspect`
 > - **API стабилизируется**, breaking changes — только в минорных версиях.
 > - **Не для production** без тестов и ревью.
-> - Что нового в beta.7 — `create-tusten-app`, каталог навигации (`getNavigation`), сжатие ответов и предсжатие статики, `publicDir`, хэшированные ассеты, `startTransition` + `pending`, алиасы из `tsconfig.json` и необязательный `prefetchConfig`: [`packages/tusten/CHANGELOG.md`](https://github.com/yartema/tusten-framework/blob/main/packages/tusten/CHANGELOG.md).
+> - Что нового в beta.8 — Data-слой (`Record` / `RecordSet` / `DataSet` / `Query` / `Memory` / `Service`, `ListSlice` / `ItemSlice`, `useRecord` / `useRecordSet`), новый формат RPC-объектов и структурная валидация (`defineObject`, хуки `before` / `after`, `registerRpcType`), per-page `<head>` и атрибуты `<html>/<body>`, `<Image>` с avif/webp, импорты без префиксов (`client/tsconfig.json` / `server/tsconfig.json` + гард границ), `setQuery` / `useQueryState`, `useHistoryState`, `useActiveLink`, `href()`, алиасы маршрутов и заглушка SPA-шела: [`packages/tusten/CHANGELOG.md`](https://github.com/yartema/tusten-framework/blob/main/packages/tusten/CHANGELOG.md).
 > - Следите за [Releases](https://github.com/yartema/tusten-framework/releases).
 
 ---
@@ -28,22 +28,23 @@
 ## ✨ Что внутри
 
 - **SSR из коробки** — `renderToPipeableStream` + `hydrateRoot`, стриминг, единый React Context между сервером и клиентом.
-- **SPA по требованию** — глобально (`ssr: false`), per-route (`route.ssr: false`) или через `?noSSR=true` для отладки.
+- **SPA по требованию** — глобально (`ssr: false`), per-route (`route.ssr: false`) или через `?noSSR=true` для отладки. До выполнения `client.js` сервер отдаёт заглушку из `client.spaShell` (по умолчанию спиннер с инлайн-CSS), поэтому белого экрана на медленной сети нет.
 - **Файловый роутинг** — `client/*/router.ts` → `defineRoute([...])`. Динамические сегменты через `slug: ['/regex:[a-z0-9-]+']` или `path: '/blog/:slug'`.
 - **Вложенные layouts** — `route.layout` (строка/массив), наследование по `parentId`, замена/сброс цепочки; layout всегда опционален. `<Outlet/>` или `props.children` на выбор.
 - **Root controller** — `client.root`: одна оболочка приложения на все страницы и состояния (SSR, loading, error, 404) с route/router/status и своим React-контекстом.
-- **SEO / meta** — `metaConfig` на маршруте: статика (`title`, `meta[]`, `microdata`) + динамика через `readMethod` (JSON-RPC) или `getMetaCallback`. Плюс `usePageMeta` для компонента. JSON-LD из коробки.
+- **SEO / meta** — `metaConfig` на маршруте: статика (`title`, `meta[]`, `microdata`) + динамика через `readMethod` (JSON-RPC) или `getMetaCallback`. Плюс глобальный `client.head` (favicon/links/fonts/noscript) и per-page `<head>` (`favicon`, canonical/links, preload шрифтов, `noscript`), которые переопределяют дефолт, и атрибуты `<html>/<body>` (тема, `dir`). На SPA-переходах `<head>` синхронизируется. `usePageMeta` — для компонента. JSON-LD из коробки.
 - **i18n клиентских модулей** — `import rk from 'i18n!HomePage'`, словари `client/<Module>/lang/<locale>/<locale>.json`, `template()` с ICU-plural, `setLocale()` через cookie. SSR встраивает переводы в HTML — гидрация без mismatch.
-- **JSON-RPC 2.0 из коробки** — `defineObject` в `server/**/*.meta.ts`, endpoint `/service`, batch, валидация через Standard Schema (valibot / zod / arktype), auth, `ctx.call`, `System.Describe`.
+- **JSON-RPC 2.0 из коробки** — `defineObject` в `server/**/*.meta.ts`, endpoint `/service`, batch, docs-описание `params`/`result`, alias'ы, `isService`, хуки `before`/`after`, `registerRpcType` для прикладных типов, auth, `ctx.call`, `ctx.describe()`. Standard Schema (valibot / zod / arktype) по-прежнему поддерживается. Служебные методы вроде `System.Describe` объявляет само приложение.
 - **Три реестра middleware** — client-page, server-page, server-api. Не смешиваются, наследуются по `parentId`.
 - **Слайсы** — собственный реактивный store (`Slice` / `AbstractSlice` / `SliceRegistry`). Page-scoped и global, `destroy()` / `isDestroyed()` при навигации, `_initState(result, config)` с сериализацией `config` в SSR-state, мерж `setState` для plain-объектов, атомарная подмена страницы через `adoptPage()`, `useSlice` / `useStrictSlice` / `useSliceRef`.
-- **Навигация** — единый хук `useNavigation()` (`pathname` / `params` / `query` / `route` + `push` / `replace` / `back` / `prefetch` / `reload`); `getRouter()` доступен обработчикам, сервисам и таймерам вне React.
-- **Cross-page кэш в `Service`** — TTL, `invalidate()`, LRU-эвикция (`cacheMaxEntries`, default 500), `<Link prefetch>` заполняет кэш по hover. Не на уровне страниц — на уровне вызовов.
+- **Навигация** — единый хук `useNavigation()` (`pathname` / `params` / `query` / `route` + `push` / `replace` / `back` / `prefetch` / `setQuery` / `reload`), `href(id, params)` для сборки URL по маршруту, `useQueryState()` для UI-состояния в query, `useHistoryState()` и `useActiveLink()`; `getRouter()` доступен обработчикам, сервисам и таймерам вне React.
+- **Изображения** — `<Image>` с обязательными `width`/`height`, lazy по умолчанию, `priority` для LCP и responsive `srcset` (avif/webp) через опциональный `sharp`.
+- **Cross-page кэш в `Service`** — TTL, `invalidate()`, LRU-эвикция (`cacheMaxEntries`, default 500), `<Link prefetch>` заполняет кэш по hover, touch и focus. Не на уровне страниц — на уровне вызовов.
 - **`devalue` для сериализации** — `Map`, `Set`, `Date`, `BigInt`, `undefined`, `NaN`, циклы переживают SSR и восстанавливаются на клиенте.
 - **Client-safe разделение** — три runtime-точки входа: `@tusten/core` (pure TS), `@tusten/core/server` (Node-only), `@tusten/core/client` (React), плюс types-only `@tusten/core/i18n` для `i18n!*`. `@tusten/core` не тянет jiti/fastify/vite.
 - **Error boundaries / Loading / Not Found** — через `client.components`, с дефолтами `RootErrorBoundary` / `RootLoading` / `RootNotFound`.
 - **Prod build** — `tusten build` → `dist/client` + `dist/server`. `tusten start` — Fastify + статика.
-- **663 unit-теста** (Vitest, 49 файлов, `tests/tusten`) — ядро покрыто на 90%+, CI на GitHub Actions.
+- **1147 unit-тестов** (Vitest, 78 файлов, `tests/tusten`) — ядро покрыто на 90%+, CI на GitHub Actions.
 
 ---
 
@@ -57,7 +58,7 @@ cd my-app
 pnpm dev
 ```
 
-Шаблон уже включает SSR, **включённый JSON-RPC** (`server/app/App.meta.ts` + вызов через `Service` в `client/Page/Factories/appInfo.ts`), статику `public/` и сжатие ответов.
+Шаблон уже включает SSR, **включённый JSON-RPC** (`server/app/App.meta.ts` + вызов через `Service` в `client/Page/Factories/appInfo.ts`), статику `public/`, сжатие ответов и **`AGENTS.md`** — инструкции для ИИ-агентов по API, соглашениям и рабочим процессам фреймворка (`CLAUDE.md` ссылается на него).
 
 ### Из npm
 
@@ -104,7 +105,7 @@ pnpm dev:basic
 ```bash
 pnpm lint                                        # ESLint
 pnpm typecheck                                   # tsc --noEmit
-pnpm test                                        # Vitest (663 теста, 49 файлов)
+pnpm test                                        # Vitest (1147 тестов, 78 файлов)
 pnpm inspect:basic                               # dump маршрутов, RPC-методов и i18n-словарей
 pnpm build:basic                                 # prod-сборка
 pnpm start:basic                                 # prod-сервер
@@ -184,25 +185,79 @@ export default defineRoute([
 - `meta` — конкатенация: `[...static, ...fromMethod]` (статика первая).
 - `microdata` — shallow merge: `{ ...static, ...fromMethod }`.
 - `title` — приоритет: `fromMethod.title` > `metaConfig.title` > `'Страница'`.
+- `head` — приоритет: `client.head` (дефолт приложения) → `metaConfig.head` → результат метода. `links`/`fonts` конкатенируются, `favicon`/`noscript` переопределяются.
+- `document` — атрибуты страницы ложатся поверх `client.document`, `class` склеивается (базовый + страницы).
 
 `MetaTag = { name: string; content: string; attribute?: 'name' | 'property' }` — для OG/Twitter указывайте `attribute: 'property'`.
+
+**Глобальный `<head>` приложения** — дефолт для всех страниц. Страница переопределяет `favicon`/`noscript` и дописывает свои `links`/`fonts`:
+
+```ts
+// tusten.config.ts
+export default defineConfig({
+    client: {
+        head: {
+            favicon: '/favicon.svg',
+            links: [{ rel: 'manifest', href: '/manifest.json' }],
+        },
+    },
+})
+```
+
+**Per-page `<head>` и атрибуты документа** — то, что раньше приходилось делать руками в root controller:
+
+```ts
+// client/BlogPage/router.ts
+export default defineRoute([
+    {
+        id: 'blog',
+        slug: [':slug'],
+        metaConfig: {
+            document: { html: { class: 'theme-dark' }, body: { class: 'article' } },
+            head: {
+                favicon: '/favicon.ico',
+                links: [
+                    { rel: 'canonical', href: '/blog' },
+                    { rel: 'alternate', href: '/en/blog', attributes: { hreflang: 'en' } },
+                ],
+                fonts: [{ href: '/fonts/inter.woff2', type: 'font/woff2' }],
+                // сырой HTML внутри <noscript> в <head>
+                noscript: '<meta http-equiv="refresh" content="0;url=/no-js">',
+            },
+        },
+        contentConfig: {/* ... */},
+    },
+])
+```
+
+`MetaResult` из `readMethod`/`getMetaCallback` принимает те же `document`/`head` — их можно вычислять на сервере по URL:
+
+```ts
+return {
+    title: post.title,
+    document: { html: { 'data-theme': post.theme } },
+    head: { favicon: post.favicon, links: [{ rel: 'canonical', href: post.url }] },
+}
+```
+
+На SPA-переходах `applyPageMeta` синхронизирует `<title>`, `meta`, JSON-LD, ссылки и атрибуты документа; `lang` не трогает — им владеет i18n.
 
 **Серверный handler `readMethod`:**
 
 ```ts
 // server/blogs/Blogs.meta.ts
 import { defineObject } from '@tusten/core/server'
-import * as v from 'valibot'
 
 export default defineObject({
     name: 'Blogs',
-    description: 'Блог',
-    methods: {
-        ReadMetaInfo: {
-            description: 'Возвращает meta для поста',
-            params: v.string(), // url
-            handler: async (url) => {
-                const slug = new URL(url).pathname.split('/').pop() ?? 'unknown'
+    comment: 'Блог',
+    methods: [
+        {
+            name: 'Blogs.ReadMetaInfo',
+            comment: 'Возвращает meta для поста',
+            params: [{ name: 'url', type: { kind: 'string' } }],
+            handler: async ({ url }) => {
+                const slug = new URL(url, 'https://x').pathname.split('/').pop() ?? 'unknown'
                 return {
                     title: `Post ${slug} — Blog`,
                     meta: [
@@ -217,7 +272,7 @@ export default defineObject({
                 }
             },
         },
-    },
+    ],
 })
 ```
 
@@ -258,55 +313,43 @@ export default function getConfig(configParams: Record<string, unknown>, router:
 ### Слайс + изоморфный `loadData`
 
 ```ts
-// client/HomePage/Factories/usersList.ts
-import { Slice, Service, type FactoryImplementation } from '@tusten/core'
+// client/User/Record/User.ts
+import { Record as EntityRecord, defineRecord } from '@tusten/core'
 
-interface User {
+export interface UserData {
     id: number
     name: string
 }
-interface UserListState {
-    users: User[]
-    total: number
-    limit: number
-    reload: () => void
+
+export class User extends EntityRecord<UserData> {
+    static readonly entityName = 'User'
+
+    protected readonly _keyProperty = 'id'
 }
 
-const usersService = new Service({
+defineRecord(User)
+```
+
+```ts
+// client/HomePage/Factories/usersList.ts
+import { ListSlice, Query, Service, type FactoryImplementation, type RecordSet } from '@tusten/core'
+import { User, type UserData } from 'User/Record/User'
+
+export const usersService = new Service<UserData>({
     endpoint: 'Users',
     binding: { query: 'List' },
+    record: User,
+    keyProperty: 'id',
     cache: 30_000, // TTL
     cacheMaxEntries: 500, // LRU limit (default 500)
 })
 
-export class UserListSlice extends Slice<UserListState> {
-    protected override _initState(result: unknown, config?: unknown): UserListState {
-        const { users } = result as { users: User[] }
-        // `config` — это `dataFactoryArguments` фабрики (`getConfig`).
-        // Он сериализуется в __ROOT_STATE_STR__, поэтому при SSR-гидратации
-        // `_initState` получит те же значения, что и на сервере.
-        const { limit = 10 } = (config ?? {}) as { limit?: number }
-        return {
-            users,
-            total: users.length,
-            limit,
-            reload: () => {
-                /* создаётся заново и на сервере, и на клиенте */
-            },
-        }
-    }
-}
+export class UserListSlice extends ListSlice<UserData> {}
 
-// `slice.setState({ total: 0 })` для plain-объектов мержит патч в текущий state:
-// переданные ключи заменяются, остальные (`users`, `reload`) сохраняются.
-// Для массивов, `Map`/`Date` и экземпляров классов `setState` заменяет значение.
-// Если переопределяете `destroy()`, обязательно вызывайте `super.destroy()`.
-
-export const UserListLoader: FactoryImplementation<UserListState> = {
+export const UserListLoader: FactoryImplementation<RecordSet<UserData>> = {
     async loadData(args) {
         const limit = (args.limit as number) ?? 10
-        const users = await usersService.query<{ limit: number }, User[]>({ limit })
-        return { users }
+        return usersService.query(new Query().limit(limit))
     },
     slice: UserListSlice,
     // Необязательно: динамические args поверх `dataFactoryArguments`, изоморфно.
@@ -314,30 +357,43 @@ export const UserListLoader: FactoryImplementation<UserListState> = {
 }
 ```
 
+`Service` и `Memory` возвращают `DataSet`, `ListSlice` кладёт в state live
+`RecordSet`, а `useRecordSet` ререндерит на мутации записей. Функции в state
+переживают SSR только через `defineFunction`. Подробно —
+[`docs/Data.md`](https://github.com/yartema/tusten-framework/blob/main/docs/Data.md).
+
 Подробные руководства: [`docs/Factories.md`](https://github.com/yartema/tusten-framework/blob/main/docs/Factories.md) — фабрики,
 аргументы, зависимости и ошибки; [`docs/Slices.md`](https://github.com/yartema/tusten-framework/blob/main/docs/Slices.md) — слайсы,
-`setState`, хуки, жизненный цикл и сериализация.
+`setState`, хуки, жизненный цикл и сериализация; [`docs/Data.md`](https://github.com/yartema/tusten-framework/blob/main/docs/Data.md) —
+`Record`/`RecordSet`/`DataSet`/`Query`/`Memory`/`Service`; [`docs/RPC.md`](https://github.com/yartema/tusten-framework/blob/main/docs/RPC.md) —
+формат `defineObject`, типы, хуки, валидация и `/rpc`. Полный справочник
+клиентского API (`@tusten/core/client` и client-safe `@tusten/core`) —
+[`docs/ClientAPI.md`](https://github.com/yartema/tusten-framework/blob/main/docs/ClientAPI.md).
 
 ### Компонент
 
 ```tsx
 // client/HomePage/view.tsx
-import { useSlice, useNavigation, Link } from '@tusten/core/client'
-import type { UserListSlice } from './Factories/usersList'
+import { useRecordSet, useNavigation, Link } from '@tusten/core/client'
+import type { UserData } from 'User/Record/User'
 
 export function View() {
-    const slice = useSlice<UserListSlice>('UserList')
-    const state = slice?.state
+    const users = useRecordSet<UserData>('UserList')
     const nav = useNavigation()
 
-    if (!state) return <div>Loading…</div>
+    if (!users) return <div>Loading…</div>
 
     return (
         <div>
             <h1>HomePage ({nav.pathname})</h1>
-            <p>Users: {state.total}</p>
+            <p>Users: {users.getCount()}</p>
+            <ul>
+                {users.getItems().map((user) => (
+                    <li key={user.id}>{user.name}</li>
+                ))}
+            </ul>
             <Link href="/about" prefetch>
-                → About (SPA, prefetch on hover)
+                → About (SPA, prefetch on hover/touch/focus)
             </Link>
         </div>
     )
@@ -359,7 +415,19 @@ nav.pending // true, пока идёт переход (middleware + prefetch + c
 
 await nav.push('/about')
 await nav.replace('/about')
+await nav.setQuery({ tab: 'users' }) // query как UI-состояние
 await nav.reload()
+```
+
+`href(id, params)` собирает URL по id маршрута, `useQueryState()` держит таб или
+модалку в URL, `useHistoryState()` отдаёт `key` / `idx` текущей записи history:
+
+```tsx
+import { href } from '@tusten/core'
+import { useQueryState } from '@tusten/core/client'
+
+const blogHref = href('blog', { slug: 'hello' })
+const [tab, setTab] = useQueryState('tab', { defaultValue: 'all' })
 ```
 
 `nav.reload()` перезапускает лоадеры текущего маршрута, **не перезагружая
@@ -458,31 +526,59 @@ const items = getNavigation() // [{ id: 'about', href: '/about', dynamic: false,
 ```ts
 // server/users/Users.meta.ts
 import { defineObject } from '@tusten/core/server'
-import type { RpcContext } from '@tusten/core/server'
-import * as v from 'valibot'
 
 export default defineObject({
     name: 'Users',
-    description: 'Пользователи',
-    methods: {
-        List: {
-            description: 'Список',
-            params: v.object({ limit: v.optional(v.number()) }),
-            handler: async (params, ctx) => {
-                return ctx.db.users.findMany({ take: params.limit })
+    comment: 'Пользователи',
+    methods: [
+        {
+            name: 'Users.List',
+            aliasName: 'Users.Query',
+            comment: 'Список',
+            params: [
+                {
+                    name: 'limit',
+                    required: false,
+                    type: { kind: 'integer', size: 64 },
+                },
+            ],
+            result: { type: { kind: 'recordset', entity: 'User' } },
+            before: async ({ state }) => {
+                state.startedAt = Date.now()
+            },
+            after: async ({ durationMs }) => {
+                console.log(`Users.List took ${durationMs}ms`)
+            },
+            handler: async ({ limit }, ctx) => {
+                return ctx.db.users.findMany({ take: limit })
             },
         },
-        Update: {
+        {
+            name: 'Users.Update',
             auth: true,
-            handler: async (params, ctx) => {
-                const updated = await ctx.db.users.update(params)
-                // ctx.stomp.message(...) — в разработке
-                return updated
+            comment: 'Обновить пользователя',
+            params: [{ name: 'user', type: { kind: 'record', entity: 'User' } }],
+            result: { type: { kind: 'record', entity: 'User' } },
+            handler: async ({ user }, ctx) => {
+                return ctx.db.users.update(user)
             },
         },
-    },
+        {
+            name: 'Users.Secret',
+            isService: true,
+            comment: 'Только через ctx.call',
+            handler: async () => ({ secret: 42 }),
+        },
+    ],
 })
 ```
+
+`params`/`result` — JSON-safe описание с типами, `before`/`after` — хуки,
+`isService` — метод только для `ctx.call`, `aliasName` — альтернативное имя.
+Standard Schema (`params: v.object({...})`) поддерживается как legacy.
+Прикладные поля добавляются через `meta` и module augmentation, прикладные
+типы — через `RpcTypeExtensions` + `registerRpcType`. Подробно —
+[`docs/RPC.md`](https://github.com/yartema/tusten-framework/blob/main/docs/RPC.md).
 
 ### Конфиг
 
@@ -502,12 +598,22 @@ export default defineConfig({
                 attributes: { class: 'theme-default', 'data-qa': 'main-container' },
             },
         },
-        components: {
-            error: 'shared/ErrorBoundary:ErrorBoundary',
-            loading: 'shared/Loading:Loading',
-            notFound: 'shared/NotFound:NotFound',
+        // Статичные атрибуты <html>/<body> — в SSR-HTML ещё до гидрации.
+        document: {
+            html: { class: 'dark' },
+            body: { class: 'antialiased' },
         },
+        components: {
+            error: 'components/ErrorBoundary:ErrorBoundary',
+            loading: 'components/Loading:Loading',
+            notFound: 'components/NotFound:NotFound',
+        },
+        // Заглушка SPA-шела до выполнения client.js: 'skeleton' (по умолчанию),
+        // 'empty' или путь к компоненту ('components/Skeleton:Shell').
+        spaShell: 'skeleton',
         css: ['styles/main.css'],
+        // Глобальные фабрики: 'auto' — рекурсивный поиск *.loader.ts в clientDir.
+        globalLoaders: 'auto',
     },
     server: {
         routes: 'server/api/routes.ts',
@@ -519,7 +625,9 @@ export default defineConfig({
 })
 ```
 
-Все пути в `client.*` (`components`, `root.component`, `root.container`, `css`) — относительно `clientDir`, без `./`: `Page/Controller:Root`, `layouts/Main`. Старый вид с `./` поддерживается и нормализуется при загрузке конфига.
+Все пути в `client.*` (`components`, `root.component`, `root.container`, `css`, `globalLoaders`) — относительно `clientDir`, без `./`: `Page/Controller:Root`, `layouts/Main`. Старый вид с `./` поддерживается и нормализуется при загрузке конфига.
+
+`client.globalLoaders` по умолчанию `'auto'`: `*.loader.ts` ищутся рекурсивно по `clientDir`, `router.ts` рядом не обязателен. Явный список (`['Page/Page']`, как `configLoader`) выключает скан и грузит только перечисленные модули.
 
 `client.layouts` и `client.rootElement` **удалены**: если они есть в конфиге, загрузчик выведет предупреждение и проигнорирует их. Layout задаётся в `defineRoute`, контейнер — в `client.root.container`.
 
@@ -543,30 +651,89 @@ export default defineConfig({
 - **Предсжатие статики.** Сборка кладёт рядом с текстовыми файлами (`js`, `css`, `html`, `json`, `svg`, `xml`, `txt`, `map` — крупнее 1 КБ) готовые `.br` (brotli quality 11) и `.gz` (gzip level 9). Prod-сервер включает `@fastify/static.preCompressed: true` и отдаёт их по `Accept-Encoding` без сжатия на каждый запрос; `Vary: Accept-Encoding` выставляет сам плагин. Dev-режим не предсжимает — HMR важнее.
 - **`server.compress`** по умолчанию включён: `@fastify/compress` сжимает `POST /service`, API-роуты и статику, а SSR-документ и готовые HTML-тела (SPA-shell, 404, страницы ошибок) — встроенный zlib-пайплайн, потому что SSR пишет в `reply.raw` в обход хуков Fastify. Кодировка выбирается по `Accept-Encoding`, `Vary: Accept-Encoding` добавляется к существующему `Vary` (i18n). `ssr: false` оставляет сжатие API/статики, но отключает сжатие SSR-стрима; `server.compress: false` выключает всё. Предсжатые `.br`/`.gz` и `@fastify/compress` не конфликтуют: уже сжатый ответ плагин не трогает.
 
-### Алиасы путей
+### Изображения
 
-Источник правды — `compilerOptions.paths` в `tsconfig.json`:
+`<Image>` резервирует место (`width`/`height`), по умолчанию грузится lazy и
+умеет responsive-варианты. Оптимизация включается секцией `client.images` и
+опциональным `sharp`:
 
-```json
-{
-    "compilerOptions": {
-        "paths": {
-            "@/*": ["./client/*"],
-            "@server/*": ["./server/*"]
-        }
-    }
-}
+```bash
+pnpm add sharp
 ```
-
-Чтобы Vite их видел, включите `vite.resolve.tsconfigPaths`:
 
 ```ts
 export default defineConfig({
-    vite: { resolve: { tsconfigPaths: true } },
+    client: {
+        images: { widths: [320, 640, 960, 1280, 1920], formats: ['avif', 'webp'], quality: 75 },
+    },
 })
 ```
 
-Серверный код (`server.routes`, `server.plugins`, middleware, RPC-объекты, `configLoader` и `router.ts`) фреймворк грузит через jiti — он читает те же `paths`, поэтому `@server/…` работает и в dev, и в prod-сборке. `tsc`, редактор, Vite и Node резолвят алиасы одинаково.
+```tsx
+import { Image } from '@tusten/core/client'
+
+;<Image
+    src="/images/cover.jpg"
+    alt="Обложка"
+    width={1600}
+    height={900}
+    sizes="(min-width: 1024px) 50vw, 100vw"
+    priority // LCP: eager + fetchpriority=high
+/>
+```
+
+На сборке варианты (`-w320`, `-w640`, …) пишутся в `dist/client`, в dev
+генерируются на лету. Без `client.images` компонент рендерит обычный `<img>` с
+размерами и lazy-загрузкой. Подробно — [`docs/Images.md`](https://github.com/yartema/tusten-framework/blob/main/docs/Images.md).
+
+### Импорты и общий код
+
+Внутри `client/` и `server/` импорты указываются от корня **своей** папки:
+
+```ts
+// client/HomePage/View.tsx
+import { Button } from 'components/Button'
+import { usersService } from 'HomePage/Factories/usersList'
+import type { UserInfo } from 'shared/users'
+```
+
+```ts
+// server/app/App.meta.ts
+import type { AppInfo } from 'shared/app'
+```
+
+Для этого у каждой стороны есть свой конфиг:
+
+```json
+// client/tsconfig.json и server/tsconfig.json
+{
+    "extends": "../tsconfig.json",
+    "compilerOptions": {
+        "baseUrl": ".",
+        "paths": { "shared/*": ["../shared/*"] }
+    },
+    "include": ["**/*.ts", "**/*.tsx", "**/*.d.ts"]
+}
+```
+
+Корневой `tsconfig.json` описывает только `tusten.config.ts`: не включайте в него `client/**`/`server/**` и не держите там `paths` — дочерние конфиги их наследуют, а значения считаются от их `baseUrl`.
+
+`shared/` — общий код обеих сторон: типы и, при необходимости, константы/утилиты. Внутри `shared/` используйте относительные импорты: ближайший tsconfig для этих файлов — корневой. Клиентские общие компоненты держите в `client/components` (или `client/ui`), чтобы не смешивать их с `shared/`.
+
+Границы:
+
+- клиент не импортирует `server/` — в dev и на сборке это ловит Vite-плагин (`TustenError`);
+- сервер не импортирует `client/` — это проверяется при `tusten dev` / `build` / `start` (для проектов с side-tsconfig);
+- bare-импорт чужой стороны не резолвится: `baseUrl` стороны не знает чужую папку;
+- общие изменяемые значения — через JSON-RPC (`Service.call`), а не импортом серверного кода.
+
+`rootDir` в side-конфигах не задаётся: он несовместим с `shared/*.ts` (TypeScript `TS6059`). Поэтому относительные импорты `server → client` проверяет фреймворк, а не `tsc`.
+
+`vite.resolve.tsconfigPaths` включён по умолчанию; выключить можно через `vite: { resolve: { tsconfigPaths: false } }`.
+
+Старый вариант с алиасами `@/` → `client/` и `@server/` → `server/` остаётся для существующих проектов: он задаётся в корневом `tsconfig.json` и тоже включается `tsconfigPaths`. Side-конфиги его не наследуют, если задают свои `paths`.
+
+> `baseUrl` имеет приоритет над npm-пакетами: папка `client/react` перебьёт пакет `react`. Не создавайте папки с именами зависимостей.
 
 ### i18n
 
@@ -693,6 +860,49 @@ export default defineConfig({
 - `id: false` убирает id; клиент всё равно найдёт контейнер по `data-tusten-root`.
 - Совсем без элемента нельзя: React нужен контейнер для `hydrateRoot`/`createRoot`, а boot-скрипты живут в `<body>`. Но `tag: 'app-root'`/`section`/custom element убирает лишний `div`.
 
+### Атрибуты `<html>` и `<body>`
+
+Статичные атрибуты документа задаются в `client.document`:
+
+```ts
+// tusten.config.ts
+export default defineConfig({
+    client: {
+        document: {
+            html: { class: 'dark', 'data-theme': 'dark', dir: 'ltr' },
+            body: { class: 'antialiased' },
+        },
+    },
+})
+```
+
+- Пишутся в HTML сразу (SSR, SPA-shell, 404 и 500) — тема не мигает до гидрации, работает без JS.
+- Валидация как у `container.attributes`: строки/числа/`true`, `false` пропускается, `on*` и невалидные имена — `TustenError`.
+- `<html lang>` задаёт i18n (locale запроса); `document.html.lang` используется, только если i18n выключен.
+- Во время SPA-навигации атрибуты не меняются: это статичный документ, а не состояние роутера.
+
+### Глобальный `<head>`
+
+Дефолтные favicon, ссылки, preload шрифтов и `noscript` для всего приложения задаются в `client.head`:
+
+```ts
+// tusten.config.ts
+export default defineConfig({
+    client: {
+        head: {
+            favicon: '/favicon.svg',
+            links: [{ rel: 'manifest', href: '/manifest.json' }],
+            fonts: [{ href: '/fonts/inter.woff2', type: 'font/woff2' }],
+        },
+    },
+})
+```
+
+- Рендерится в SSR, SPA-shell и 404 с маркером `data-tusten-page-head`.
+- Страница переопределяет дефолт через `metaConfig.head`: `favicon`/`noscript` заменяются, `links`/`fonts` дописываются после глобальных.
+- `readMethod`/`getMetaCallback` получают последний приоритет: их `head` применяется поверх `metaConfig.head`.
+- На SPA-переходах `applyPageMeta` заменяет page-теги, поэтому глобальные значения не «залипают» между страницами.
+
 ### Ошибки в браузере (dev)
 
 В dev ошибка не теряется в консоли:
@@ -747,10 +957,11 @@ export default defineConfig({
 - **i18n на SSR** — locale определяется по cookie / `Accept-Language`, словари реально использованных модулей встраиваются в HTML до `hydrateRoot`; `Vary: Accept-Language, Cookie` не даёт кэшу смешать языки.
 - **Безопасные SSR-ответы** — `Cache-Control: no-store` на HTML, JSON-404 и редиректах; `Vary` учитывает `Accept` для контент-негоциации.
 - **Быстрая доставка** — `modulepreload` для entry-чанка, чанка маршрута и слайсов; независимые фабрики, layout и Error-компонент грузятся параллельно; HTTP-ответы сжимаются по умолчанию (brotli/gzip), хэшированные ассеты кэшируются на год, статика ещё и предсжата на сборке.
+- **Responsive-изображения** — `<Image>` с `width`/`height`, lazy по умолчанию, `priority` для LCP; с `client.images` и `sharp` — avif/webp-варианты и `srcset` на сборке и в dev.
 - **`ctx.stomp.message(key, payload)`** — real-time push (в разработке).
 - **Три реестра middleware** — не смешиваются, каждый со своим контекстом.
 - **`@tusten/core` / `@tusten/core/server` / `@tusten/core/client`** — client-safe разделение, `@tusten/core` не тянет Node.
-- **663 unit-теста** (Vitest, 49 файлов) — ядро покрыто на 90%+.
+- **1147 unit-тестов** (Vitest, 78 файлов) — ядро покрыто на 90%+.
 
 ---
 
@@ -791,11 +1002,12 @@ tusten-framework/
 - **Phase 1** — SSR, SPA, prod build, CSS (Tailwind / per-component), enriched `_initState`
 - **Phase 2** — `defineServerRoutes`, `defineServerPlugins`, 3 реестра middleware, `useRouter` / `<Link>`, JSON-RPC 2.0 (`/service`), `Service` с ALS executor
 - **Phase 3** — динамические сегменты (`slug` / `path`), вложенные layouts по `parentId`, per-route `ssr: false`, error boundaries / loading / notFound
-- **Phase 4** — `System.Describe`, рекурсивный CSS-scan, `devalue` (`Map` / `Date` / cyclic), cross-page кэш в `Service` (LRU, `cacheMaxEntries`)
+- **Phase 4** — `ctx.describe()` + прикладной `System.Describe`, рекурсивный CSS-scan, `devalue` (`Map` / `Date` / cyclic), cross-page кэш в `Service` (LRU, `cacheMaxEntries`)
 - **Phase 5** — 425 unit-тестов (Vitest), GitHub Actions CI (`format:check` + `lint` + `typecheck` + `test`), Prettier + ESLint, публикация `@tusten/core@0.2.0-beta.4` в npm
 - **Phase 6** — SEO / meta: `metaConfig` (статика), `readMethod` (JSON-RPC), `getMetaCallback` (функция), `usePageMeta` (client), `microdata` (JSON-LD), `resolveMeta` (SSR, параллельно с prefetch)
 - **Phase 7** — i18n клиентских модулей (`i18n!<Module>`, словари по locale, `template()` с ICU-plural, SSR-гидрация без mismatch, locale в ALS) и доработка слайсов по мотивам DataEnv (`destroy` / `isDestroyed`, `_initState(result, config)`, сериализация `config`, мерж `setState`, `getDataFactoryArguments`, атомарный `adoptPage`), публикация `@tusten/core@0.2.0-beta.5` в npm
 - **Phase 8** — `create-tusten-app`, каталог навигации (`getNavigation`), сжатие и предсжатие ответов, `publicDir`, хэшированные ассеты, `startTransition` + `pending`, алиасы из `tsconfig.json`, опциональный `prefetchConfig`; релиз `@tusten/core@0.2.0-beta.7` и `create-tusten-app@0.2.0-beta.7`
+- **Phase 9** — Data-слой (`Record` / `RecordSet` / `DataSet` / `Query` / `Memory` / `Service`, `ListSlice` / `ItemSlice`, `useRecord` / `useRecordSet`), новый формат RPC-объектов и структурная валидация (`before` / `after`, alias'ы, `registerRpcType`), per-page `<head>` и `document`, `<Image>` с avif/webp, side-импорты и гард границ, `setQuery` / `useQueryState` / `useHistoryState` / `useActiveLink` / `href()`, алиасы маршрутов, заглушка SPA-шела; релиз `@tusten/core@0.2.0-beta.8` и `create-tusten-app@0.2.0-beta.8`
 
 ### 🚧 В разработке
 
@@ -812,8 +1024,7 @@ tusten-framework/
 - Auto-invalidate при мутациях (`create`/`update`/`destroy` → сброс `List`)
 - `@fastify/rate-limit` на `/service` + CSRF-защита
 - Мемоизация `useParams` / `useQuery`
-- `<Link prefetch>` — `onTouchStart` для мобильных
-- `<link rel="canonical">` и `alternates` в `metaConfig`
+- Отмена SPA-перехода из клиентской middleware (`{ cancel: true }`) — guard «несохранённые изменения»
 - Множественные `<meta>` с одинаковым `name` (Open Graph galleries)
 
 ### ❌ Не планируется
@@ -914,7 +1125,7 @@ pnpm publish:latest
 - **Публичный API** — сигнатуры `defineRoute`, `defineGlobalLoader`, `defineObject`, `Service`, `Slice`, хуков (`useSlice`, `useNavigation`, `usePageMeta`), i18n (`rk`, `template`, `getLocale`, `setLocale`).
 - **Формат конфига** (`tusten.config.ts`) — поля могут переименовываться, получать новые опции, менять дефолты; `i18n` тоже входит сюда.
 - **Схема маршрута** (`TustenRoute`) — `path`, `slug`, `ssr`, `middleware`, `metaConfig`, `contentConfig` и т.д.
-- **JSON-RPC** — wire-протокол, формат `System.Describe`, коды ошибок.
+- **JSON-RPC** — wire-протокол, формат `ctx.describe()`, коды ошибок.
 - **Meta**: `MetaTag`, `MetaResult`, `MetaConfig`, `PageMeta` — форма может расширяться.
 - **Внутренние детали**, которые просачиваются наружу: `__ROOT_STATE_STR__`, `__ROOT_MIDDLEWARE__`, `__ROOT_I18N__`, `virtual:tusten/*`, `i18n:*` / `i18n-dict:*`, `dist/server/entry.js`.
 - **Поведение** — например, дефолтный `cacheMaxEntries` в `Service` может измениться.
@@ -944,7 +1155,7 @@ pnpm publish:latest
 ### Если вы уже используете tusten
 
 - **Читайте Release Notes** перед `pnpm update @tusten/core`.
-- **Фиксируйте точную версию** в проде — `pnpm add @tusten/core@0.2.0-beta.7` (не `@beta`).
+- **Фиксируйте точную версию** в проде — `pnpm add @tusten/core@0.2.0-beta.8` (не `@beta`).
 - **Пишите обёртки** над публичным API — если сигнатура изменится, поправите в одном месте.
 - **Сообщайте о проблемах** — [Issues](https://github.com/yartema/tusten-framework/issues) помогают стабилизировать API раньше.
 

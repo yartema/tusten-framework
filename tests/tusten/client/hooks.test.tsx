@@ -54,6 +54,7 @@ describe('React hooks', () => {
             replace: vi.fn(async () => undefined),
             back: vi.fn(),
             prefetch: vi.fn(async () => undefined),
+            setQuery: vi.fn(async () => undefined),
             reload: vi.fn(async () => undefined),
         }
         // jsdom: заглушить real navigation (иначе warning)
@@ -523,6 +524,87 @@ describe('React hooks', () => {
             expect(nav.push).not.toHaveBeenCalled()
         })
 
+        it('не перехватывает не левую кнопку', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about">About</Link>
+                </Wrapper>,
+            )
+            fireEvent.click(container.querySelector('a')!, { button: 1 })
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (globalThis as { __rootNavigate?: { push: ReturnType<typeof vi.fn> } }).__rootNavigate!
+            expect(nav.push).not.toHaveBeenCalled()
+        })
+
+        it.each([
+            ['metaKey', { metaKey: true }],
+            ['shiftKey', { shiftKey: true }],
+            ['altKey', { altKey: true }],
+        ])('%s не перехватывается', async (_name, init) => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about">About</Link>
+                </Wrapper>,
+            )
+            fireEvent.click(container.querySelector('a')!, init)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (globalThis as { __rootNavigate?: { push: ReturnType<typeof vi.fn> } }).__rootNavigate!
+            expect(nav.push).not.toHaveBeenCalled()
+        })
+
+        it('target="_blank" не перехватывается и рендерится', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about" target="_blank" rel="noopener">
+                        About
+                    </Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            expect(a.getAttribute('target')).toBe('_blank')
+            expect(a.getAttribute('rel')).toBe('noopener')
+            fireEvent.click(a)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (globalThis as { __rootNavigate?: { push: ReturnType<typeof vi.fn> } }).__rootNavigate!
+            expect(nav.push).not.toHaveBeenCalled()
+        })
+
+        it('download не перехватывается и рендерится', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/report.pdf" download="report.pdf">
+                        Скачать
+                    </Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            expect(a.getAttribute('download')).toBe('report.pdf')
+            fireEvent.click(a)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (globalThis as { __rootNavigate?: { push: ReturnType<typeof vi.fn> } }).__rootNavigate!
+            expect(nav.push).not.toHaveBeenCalled()
+        })
+
+        it.each([
+            'https://example.com/about',
+            '//cdn.example.com/a.js',
+            'mailto:a@b.c',
+            'tel:+123',
+            '#section',
+            '?tab=1',
+            'about',
+        ])('внешний/не-SPA href %s не перехватывается', async (href) => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href={href}>Go</Link>
+                </Wrapper>,
+            )
+            fireEvent.click(container.querySelector('a')!)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (globalThis as { __rootNavigate?: { push: ReturnType<typeof vi.fn> } }).__rootNavigate!
+            expect(nav.push).not.toHaveBeenCalled()
+        })
+
         it('prefetch on hover', async () => {
             const { container } = render(
                 <Wrapper registry={registry}>
@@ -541,6 +623,81 @@ describe('React hooks', () => {
             expect(nav.prefetch).toHaveBeenCalledWith('/about')
         })
 
+        it('prefetch on touchstart', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about" prefetch>
+                        About
+                    </Link>
+                </Wrapper>,
+            )
+            fireEvent.touchStart(container.querySelector('a')!)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (
+                globalThis as {
+                    __rootNavigate?: { prefetch: ReturnType<typeof vi.fn> }
+                }
+            ).__rootNavigate!
+            expect(nav.prefetch).toHaveBeenCalledWith('/about')
+        })
+
+        it('prefetch on focus', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about" prefetch>
+                        About
+                    </Link>
+                </Wrapper>,
+            )
+            fireEvent.focus(container.querySelector('a')!)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (
+                globalThis as {
+                    __rootNavigate?: { prefetch: ReturnType<typeof vi.fn> }
+                }
+            ).__rootNavigate!
+            expect(nav.prefetch).toHaveBeenCalledWith('/about')
+        })
+
+        it('touchstart + hover + focus греют href один раз', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about" prefetch>
+                        About
+                    </Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            fireEvent.touchStart(a)
+            fireEvent.mouseOver(a)
+            fireEvent.focus(a)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (
+                globalThis as {
+                    __rootNavigate?: { prefetch: ReturnType<typeof vi.fn> }
+                }
+            ).__rootNavigate!
+            expect(nav.prefetch).toHaveBeenCalledTimes(1)
+        })
+
+        it('без prefetch — touchstart/focus не вызывают prefetch', async () => {
+            const { container } = render(
+                <Wrapper registry={registry}>
+                    <Link href="/about">About</Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            fireEvent.touchStart(a)
+            fireEvent.focus(a)
+            await new Promise((r) => setTimeout(r, 0))
+            const nav = (
+                globalThis as {
+                    __rootNavigate?: { prefetch: ReturnType<typeof vi.fn> }
+                }
+            ).__rootNavigate!
+            expect(nav.prefetch).not.toHaveBeenCalled()
+        })
+
         it('без prefetch — hover не вызывает prefetch', async () => {
             const { container } = render(
                 <Wrapper registry={registry}>
@@ -555,6 +712,41 @@ describe('React hooks', () => {
                 }
             ).__rootNavigate!
             expect(nav.prefetch).not.toHaveBeenCalled()
+        })
+
+        it('data-active и aria-current при точном совпадении', () => {
+            const { container } = render(
+                <Wrapper registry={registry} router={{ path: '/about' }}>
+                    <Link href="/about">About</Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            expect(a.getAttribute('data-active')).toBe('true')
+            expect(a.getAttribute('aria-current')).toBe('page')
+        })
+
+        it('activeMatch="prefix" подсвечивает вложенные пути', () => {
+            const { container } = render(
+                <Wrapper registry={registry} router={{ path: '/admin/users' }}>
+                    <Link href="/admin" activeMatch="prefix">
+                        Admin
+                    </Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            expect(a.getAttribute('data-active')).toBe('true')
+            expect(a.getAttribute('aria-current')).toBe('page')
+        })
+
+        it('без activeMatch вложенный путь не активен', () => {
+            const { container } = render(
+                <Wrapper registry={registry} router={{ path: '/admin/users' }}>
+                    <Link href="/admin">Admin</Link>
+                </Wrapper>,
+            )
+            const a = container.querySelector('a')!
+            expect(a.getAttribute('data-active')).toBeNull()
+            expect(a.getAttribute('aria-current')).toBeNull()
         })
     })
 })

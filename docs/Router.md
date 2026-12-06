@@ -15,10 +15,15 @@
 - [`useNavigation()`](#usenavigation)
 - [Чтение состояния](#чтение-состояния)
 - [Программная навигация](#программная-навигация)
+- [`href()` — URL по id маршрута](#href--url-по-id-маршрута)
+- [Query как состояние: `setQuery()` и `useQueryState()`](#query-как-состояние-setquery-и-usequerystate)
+- [History state: `useHistoryState()`](#history-state-usehistorystate)
 - [`<Link>`](#link)
+- [Активные ссылки](#активные-ссылки)
 - [Prefetch](#prefetch)
 - [Обновление данных: `reload()`](#обновление-данных-reload)
 - [Маршруты, params и query](#маршруты-params-и-query)
+- [Алиасы маршрутов](#алиасы-маршрутов)
 - [Каталог навигации: `getNavigation()`](#каталог-навигации-getnavigation)
 - [Навигация вне React](#навигация-вне-react)
 - [SSR, SPA и первая загрузка](#ssr-spa-и-первая-загрузка)
@@ -33,8 +38,13 @@
 ## Что умеет
 
 - `useNavigation()` — единый хук: `pathname`, `params`, `query`, `route` и
-  методы `push` / `replace` / `back` / `prefetch` / `reload`.
-- `<Link>` — SPA-ссылка с перехватом клика и опциональным prefetch по hover.
+  методы `push` / `replace` / `back` / `prefetch` / `reload` / `setQuery`.
+- `href(id, params)` — собирает URL по id маршрута, без хардкода путей.
+- `nav.setQuery()` и `useQueryState()` — query как состояние UI: табы, фильтры,
+  модалки; back закрывает модалку сам.
+- `useHistoryState()` — `key` / `idx` / `routeId` текущей записи history.
+- `<Link>` — SPA-ссылка с перехватом клика, prefetch и `activeMatch` для
+  вложенных разделов.
 - `getRouter()` — те же методы без React-контекста: в обработчиках, сервисах,
   таймерах и JSON-RPC-колбэках.
 - `nav.prefetch()` и `<Link prefetch>` греют кэш `Service` и чанки маршрута.
@@ -96,6 +106,7 @@ interface TustenNavigation {
     replace(path: string): Promise<void>
     back(): void
     prefetch(path: string): Promise<void>
+    setQuery(patch: QueryPatch, options?: SetQueryOptions): Promise<void>
     reload(options?: RouterReloadOptions): Promise<void>
 }
 ```
@@ -111,6 +122,7 @@ interface TustenNavigation {
 | `replace(path)`    | Перейти, заменив текущую запись history                      |
 | `back()`           | Шаг назад по history                                         |
 | `prefetch(path)`   | Прогреть данные и чанки маршрута без перехода                |
+| `setQuery(patch)`  | Изменить query текущего URL (см. ниже)                       |
 | `reload(options?)` | Перезапустить лоадеры текущего маршрута                      |
 
 Хук реактивен: после `push` / `replace` / `back` компонент получит новые
@@ -191,32 +203,30 @@ function CurrentPage(): JSX.Element {
 Повторяющиеся ключи в URL (`?tag=a&tag=b`) сейчас не поддерживаются: останется
 последнее значение.
 
-Чтобы изменить query, соберите новый URL и вызовите `push` / `replace`:
+Чтобы изменить query, используйте `setQuery` (подробно —
+[«Query как состояние»](#query-как-состояние-setquery-и-usequerystate)):
 
 ```tsx
 function Tabs(): JSX.Element {
     const nav = useNavigation()
 
-    const openTab = (tab: string): void => {
-        const query = new URLSearchParams(nav.query)
-        query.set('tab', tab)
-
-        void nav.push(`${nav.pathname}?${query.toString()}`)
-    }
-
-    return <button onClick={() => openTab('users')}>Пользователи</button>
+    return <button onClick={() => void nav.setQuery({ tab: 'users' })}>Пользователи</button>
 }
 ```
 
-Удалить параметр:
+Удалить параметр — `undefined` / `null`:
 
 ```tsx
-// внутри компонента, где уже объявлен `const nav = useNavigation()`
-const query = new URLSearchParams(nav.query)
-query.delete('tab')
-const search = query.toString()
+void nav.setQuery({ tab: undefined })
+```
 
-void nav.replace(`${nav.pathname}${search ? `?${search}` : ''}`)
+Если нужен полный контроль над URL (например, изменить и path, и query), соберите
+новый URL вручную и вызовите `push` / `replace`:
+
+```ts
+const query = new URLSearchParams(nav.query)
+query.set('tab', 'users')
+void nav.push(`${nav.pathname}?${query.toString()}`)
 ```
 
 Полный текущий URL с query:
@@ -306,6 +316,134 @@ void nav.push('/no-such-page') // полная загрузка → сервер
 Если во время перехода пользователь кликнул ещё раз, побеждает последняя
 операция. Устаревшая навигация не перезаписывает более свежую страницу.
 
+## `href()` — URL по id маршрута
+
+```ts
+import { href } from '@tusten/core'
+
+href('user', { id: 42 }) // '/users/42'
+href('blog', { slug: 'hello' }) // '/blog/hello'
+href('doc', { guid: 'c065' }, { print: '1' }) // '/doc/c065?print=1'
+href('home') // '/'
+```
+
+`href()` берёт шаблон из `route.path` (для regex-slug'ов — `:slug` / `:slug1`),
+кодирует значения через `encodeURIComponent`, а query — через
+`URLSearchParams`. Второй аргумент — только path-параметры, третий — query.
+
+Ошибки — `TustenError` в рантайме, а не тихий неверный URL:
+
+- неизвестный `id`;
+- отсутствует обязательный параметр;
+- передан лишний параметр (защита от опечаток);
+- пустое значение параметра.
+
+В прикладном коде вызывайте `href()` внутри компонента или обработчика, а не на
+верхнем уровне модуля: каталог маршрутов засеивается client-entry (и
+`create-server`) до первого рендера. Для тестов и серверного кода без состояния
+есть чистая функция:
+
+```ts
+import { buildHref } from '@tusten/core'
+
+buildHref(routes, 'user', { id: 42 })
+```
+
+`href()` всегда генерирует канонический `path`; алиасы нужны только для
+входящих URL (см. [«Алиасы маршрутов»](#алиасы-маршрутов)).
+
+## Query как состояние: `setQuery()` и `useQueryState()`
+
+Query в tusten ортогонален маршруту: `matchRoute` смотрит только на `pathname`.
+Это удобно для UI-состояния — открытой модалки, вкладки, фильтра.
+
+### `nav.setQuery(patch, options?)`
+
+```ts
+const nav = useNavigation()
+
+await nav.setQuery({ tab: 'users' }) // push, данные не трогаем
+await nav.setQuery({ filter: undefined }) // параметр удалён
+await nav.setQuery({ page: 2 }, { history: 'replace' }) // без новой записи
+await nav.setQuery({ status: 'active' }, { reload: true }) // лоадеры увидят query
+```
+
+Правила:
+
+- патч применяется поверх текущего query; остальные ключи сохраняются;
+- `undefined` и `null` удаляют параметр, пустая строка — валидное значение;
+- по умолчанию `history: 'push'` (back закрывает модалку / возвращает прошлый
+  таб), `reload: false`;
+- `reload: false` — только UI: middleware, prefetch и `adoptPage` не
+  запускаются, локальный state компонентов сохраняется;
+- `reload: true` — обычный переход через `navigate`, чтобы `getConfig` /
+  `loadData` увидели новый `router.query` (фильтры, пагинация);
+- hash сохраняется; смена `pathname` через `setQuery` невозможна — для этого
+  `push` / `replace`.
+
+### `useQueryState(key, options?)`
+
+```tsx
+import { useQueryState } from '@tusten/core/client'
+
+function TasksPage(): JSX.Element {
+    const [tab, setTab] = useQueryState('tab', { defaultValue: 'all' })
+    const [taskId, setTaskId] = useQueryState('task')
+
+    return (
+        <>
+            <button onClick={() => setTab('users')}>Пользователи</button>
+            <button onClick={() => setTab(undefined)}>Сбросить</button>
+
+            <button onClick={() => setTaskId('42')}>Открыть задачу</button>
+            {taskId && <TaskModal id={taskId} onClose={() => setTaskId(undefined)} />}
+        </>
+    )
+}
+```
+
+- значение читается из `nav.query`; `defaultValue` в URL не записывается;
+- `setValue(undefined)` / `setValue(null)` удаляют параметр;
+- back закрывает модалку сам, потому что состояние живёт в history;
+- `{ reload: true }` — для фильтров, которые влияют на данные;
+- `{ history: 'replace' }` — для частых изменений, которые не должны засорять
+  историю.
+
+Это замена Wasaby-паттерну `<Route mask="alert/:popupInfo">` + `enter/leave`:
+отдельный компонент и вторая система матчинга не нужны, а `enter`/`leave`
+выражаются обычным `useEffect` по значению.
+
+## History state: `useHistoryState()`
+
+client-entry кладёт в `history.state` служебную запись:
+
+```ts
+interface TustenHistoryState {
+    key: string // стабилен при replace/popstate
+    idx: number // растёт только на push
+    routeId: string
+    path: string // pathname + search + hash
+}
+```
+
+```tsx
+import { useHistoryState, getHistoryState } from '@tusten/core/client'
+
+const history = useHistoryState()
+// { key, idx, routeId, path } | null
+```
+
+- обновляется при навигации, `setQuery` и `popstate`;
+- на SSR и первом клиентском рендере — `null` (иначе hydration mismatch),
+  реальное значение появляется после mount;
+- `getHistoryState()` — то же без React;
+- `prev` / `next` записей нет: браузер не отдаёт соседние состояния, а
+  собственный стек ломается после reload.
+
+Автоматического scroll restoration нет: tusten по-прежнему не управляет
+скроллом. `history.idx` / `key` можно использовать для своих сценариев
+(аналитика, «вернуться к той же вкладке»).
+
 ## `<Link>`
 
 ```tsx
@@ -322,28 +460,41 @@ export function Nav(): JSX.Element {
 
 Пропсы:
 
-| Проп        | Тип         | По умолчанию | Описание                              |
-| ----------- | ----------- | ------------ | ------------------------------------- |
-| `href`      | `string`    | —            | Целевой путь                          |
-| `children`  | `ReactNode` | —            | Содержимое ссылки                     |
-| `prefetch`  | `boolean`   | `false`      | Прогреть данные и чанки при наведении |
-| `className` | `string`    | —            | CSS-класс                             |
+| Проп          | Тип                   | По умолчанию | Описание                                              |
+| ------------- | --------------------- | ------------ | ----------------------------------------------------- |
+| `href`        | `string`              | —            | Целевой путь                                          |
+| `children`    | `ReactNode`           | —            | Содержимое ссылки                                     |
+| `prefetch`    | `boolean`             | `false`      | Прогреть данные и чанки при hover/touch/focus         |
+| `className`   | `string`              | —            | CSS-класс                                             |
+| `target`      | `string`              | —            | Атрибут `<a target>`; не `_self` отдаётся браузеру    |
+| `download`    | `string \| boolean`   | —            | Атрибут `<a download>`; скачивание не перехватывается |
+| `rel`         | `string`              | —            | Атрибут `<a rel>` (обычно вместе с `_blank`)          |
+| `activeMatch` | `'exact' \| 'prefix'` | `'exact'`    | Как считать ссылку активной                           |
 
 `<Link>` рендерит обычный `<a href>` и:
 
-- перехватывает левый клик без модификаторов и вызывает `push(href)`;
-- не перехватывает `Ctrl` / `Cmd` / `Shift` / `Alt` — браузер откроет ссылку
-  штатно (новая вкладка, новое окно и т.д.);
+- перехватывает только левый клик без модификаторов и вызывает `push(href)`;
+- не перехватывает не левую кнопку, `Ctrl` / `Cmd` / `Shift` / `Alt` — браузер
+  откроет ссылку штатно (новая вкладка, новое окно и т.д.);
+- не перехватывает клик с `target` (кроме `_self`) или `download`;
+- не перехватывает внешние и не-HTTP ссылки (`https://…`, `//host`,
+  `mailto:`, `tel:`, `javascript:`) и hash-якоря (`#section`);
 - не перехватывает клик, если кто-то уже вызвал `preventDefault()`;
-- при `prefetch` на `mouseenter` вызывает `prefetch(href)`;
-- выставляет `data-active="true"`, если `href` точно совпадает с текущим
-  `pathname` (без query).
+- при `prefetch` прогревает `href` один раз по `mouseenter`, `touchstart`
+  или `focus` (дедупликация по `href`);
+- выставляет `data-active="true"` и `aria-current="page"`, если `href` совпадает
+  с текущим `pathname` (query/hash игнорируются). `activeMatch="prefix"`
+  подсвечивает и вложенные пути.
 
 Активная ссылка:
 
 ```tsx
 <Link href="/about" className="nav-link">
     О проекте
+</Link>
+
+<Link href="/admin" activeMatch="prefix" className="nav-link">
+    Админка
 </Link>
 ```
 
@@ -353,32 +504,30 @@ export function Nav(): JSX.Element {
 }
 ```
 
-Для вложенных разделов используйте `nav.pathname.startsWith('/admin')` и
-собственный класс: `data-active` сравнивает путь целиком.
+Для вложенных разделов больше не нужен ручной `startsWith`: используйте
+`activeMatch="prefix"` или хук `useActiveLink()`.
 
 ### Внешние ссылки, hash и скачивание
 
-`<Link>` предназначен только для SPA-маршрутов. Для внешних URL, якорей и
-файлов используйте обычный `<a>`:
+`<Link>` перехватывает только внутренние path-absolute URL. Внешние адреса,
+`mailto:` / `tel:`, hash-якоря и ссылки с `target` / `download` уходят в
+штатную браузерную навигацию, даже если обёрнуты в `<Link>`:
 
 ```tsx
-<a href="https://example.com" target="_blank" rel="noreferrer">
+<Link href="https://example.com" target="_blank" rel="noreferrer">
     Внешний сайт
-</a>
+</Link>
 
-<a href="#details">К деталям</a>
+<Link href="#details">К деталям</Link>
 
-<a href="/files/report.pdf" download>
+<Link href="/files/report.pdf" download>
     Скачать отчёт
-</a>
+</Link>
 ```
 
-Причины:
-
-- у `<Link>` нет `target`, `rel`, `download`, `aria-*`, `onClick` и других
-  атрибутов `<a>`;
-- hash не прокручивает страницу: роутер не управляет scroll;
-- внешний URL технически уйдёт в полную навигацию, но потеряет нужные атрибуты.
+Обычный `<a>` тоже подходит — особенно если нужны `aria-*`, `onClick` и другие
+атрибуты, которых у `<Link>` нет. Hash-переходы `<Link>` не прокручивает: scroll
+остаётся за браузером.
 
 Если нужен analytics-обработчик, навесьте его на обёртку — событие всплывёт от
 ссылки, а переход выполнит `<Link>`:
@@ -388,6 +537,20 @@ export function Nav(): JSX.Element {
     <Link href="/about">О проекте</Link>
 </span>
 ```
+
+## Активные ссылки
+
+```tsx
+import { useActiveLink } from '@tusten/core/client'
+
+const exact = useActiveLink('/admin')
+const prefix = useActiveLink('/admin', { match: 'prefix' })
+```
+
+Правила те же, что у `<Link activeMatch>`: сравнивается только `pathname`,
+query/hash игнорируются, корневая ссылка `/` не активна на вложенных путях.
+Для меню и вкладок обычно нужен `prefix`; для пункта «текущая страница» —
+`exact`.
 
 ## Prefetch
 
@@ -405,6 +568,10 @@ HTTP-запросы возьмутся из кэша.
     Открыть пост
 </Link>
 ```
+
+Prefetch срабатывает по `mouseenter` (десктоп), `touchstart` (мобильные, где
+hover нет) и `focus` (клавиатура). Повторные события для того же `href`
+игнорируются: прогрев выполняется один раз.
 
 Вручную:
 
@@ -567,24 +734,49 @@ URL поста: `/blog/hello`, `nav.params.slug === 'hello'`.
 
 `path` и `slug` взаимоисключающие: у маршрута может быть только один из них.
 
+### Алиасы маршрутов
+
+Алиасы — дополнительные **входящие** URL-паттерны. Нужны для старых или
+коротких адресов, когда канонический путь менять не хочется:
+
+```ts
+{
+    id: 'doc',
+    path: '/doc/:guid',
+    aliases: ['/d/:guid'],
+    contentConfig: { /* ... */ },
+}
+```
+
+- `/doc/c065` и `/d/c065` ведут на один маршрут, `nav.params.guid === 'c065'`;
+- канонический URL всегда `path`: его используют `href()` и `getNavigation()`;
+- имена параметров алиаса обязаны совпадать с каноническими — иначе
+  `nav.params` и аргументы лоадеров зависели бы от входного URL;
+- дубли алиасов и regex-коллизии — `TustenError` на сборке;
+- канонические паттерны всех маршрутов матчатся раньше алиасов, поэтому
+  алиас не может «украсть» URL другого маршрута;
+- для статических маршрутов `useActiveLink` / `<Link>` считают ссылку на
+  канонический `path` активной и на алиасе.
+
+Глобального `router.json` нет: дерево маршрутов явное, а алиасы живут рядом с
+маршрутом и проверяются типами.
+
 ### Query
 
 Query не является частью маршрута: `matchRoute` смотрит только на `pathname`.
-Меняйте query через `push` / `replace` с новым URL.
+Меняйте query через `setQuery` (UI-состояние, без перезапуска лоадеров) или
+`push` / `replace` (полный переход):
 
 ```tsx
 function StatusFilter(): JSX.Element {
     const nav = useNavigation()
 
-    const filterBy = (status: string): void => {
-        const query = new URLSearchParams(nav.query)
-        query.set('status', status)
-        void nav.push(`${nav.pathname}?${query.toString()}`)
-    }
-
-    return <button onClick={() => filterBy('active')}>Активные</button>
+    return <button onClick={() => void nav.setQuery({ status: 'active' }, { reload: true })}>Активные</button>
 }
 ```
+
+`reload: true` нужен, если лоадеры зависят от query. Для модалки/таба оставьте
+`false` — данные страницы не меняются.
 
 ### Layouts
 
@@ -743,6 +935,7 @@ await getRouter().push('/login')
 ```ts
 getRouter().replace('/session-expired')
 getRouter().back()
+await getRouter().setQuery({ tab: 'users' })
 await getRouter().reload()
 ```
 
@@ -815,9 +1008,16 @@ Service.invalidateAll() // весь клиентский кэш
 
 ## Заголовок и meta
 
-- При `push` / `replace` client-entry обновляет `document.title` из
+- При `push` / `replace` client-entry сразу ставит `document.title` из
   `route.title`, затем, если у маршрута есть `metaConfig`, асинхронно резолвит
-  meta и может обновить title ещё раз.
+  meta и применяет её через `applyPageMeta`: title, `meta`-теги, JSON-LD,
+  page-ссылки (`canonical`, favicon, preload шрифтов) и атрибуты
+  `<html>`/`<body>` из `metaConfig.document`. Теги прошлой страницы снимаются.
+- `client.head` в `tusten.config.ts` — глобальный дефолт `<head>` (favicon,
+  links, preload шрифтов, `noscript`). `metaConfig.head` страницы переопределяет
+  `favicon`/`noscript` и дописывает свои `links`/`fonts`; результат
+  `readMethod`/`getMetaCallback` — последний приоритет.
+- Без `metaConfig` page-теги и атрибуты прошлой страницы тоже снимаются.
 - `usePageMeta()` — для динамического title/meta внутри компонента.
 - `nav.route.title` — статический title из `metaConfig`; динамический title из
   `readMethod` живёт в `document.title`.
@@ -858,34 +1058,39 @@ function Page(): JSX.Element {
 
 - `useNavigation()` вне `<RootProvider>` не реактивен: `pathname` читается из
   `window.location`, `params` / `query` пустые, `route === null`.
-- `<Link>` поддерживает только `href`, `children`, `prefetch`, `className`.
-  Нет `target`, `rel`, `download`, `aria-*`, `onClick`.
+- `<Link>` поддерживает `href`, `children`, `prefetch`, `className`, `target`,
+  `download`, `rel`, `activeMatch`. Нет `onClick` и остальных атрибутов `<a>`.
 - `<Link>` не управляет hash и scroll.
 - `nav.query` — `Record<string, string>`; повторяющиеся query-ключи теряются.
-- Нет отдельного API для «только query» — собирайте URL через
-  `URLSearchParams` и вызывайте `push` / `replace`.
+- `nav.setQuery()` не меняет `pathname`; для смены страницы — `push` / `replace`.
 - SPA-навигация не выполняет серверную middleware.
-- `nav.reload()` не меняет URL; для смены query используйте `push` / `replace`.
+- `nav.reload()` не меняет URL; для смены query используйте `setQuery()` или
+  `push` / `replace`.
 
 ## Частые ошибки
 
-| Симптом                                  | Причина / решение                                                                                           |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `<Link>` перезагружает всю страницу      | Не загрузился client-entry (полная загрузка — fallback) или ссылка внешняя/якорная                          |
-| `push` не меняет страницу                | `push` до инициализации client-entry или маршрут не найден — проверьте `path` / `slug`                      |
-| `nav.params` пустой                      | Динамический сегмент объявлен через `path: '/users/:id'` или `slug: [':id']`; проверьте, что URL совпал     |
-| `nav.query.tab` не обновляется           | Query меняется только через новый URL (`push` / `replace`), прямая мутация объекта ничего не делает         |
-| Данные после перехода старые             | TTL-кэш `Service`; инвалидируйте точечно или используйте `nav.reload()`                                     |
-| `nav.reload()` не обновил данные         | Передан `cache: true` или лоадер не зависит от маршрута                                                     |
-| `data-active` не работает                | `data-active` сравнивает `pathname` целиком; для вложенных путей используйте `nav.pathname.startsWith(...)` |
-| `useNavigation()` показывает старый путь | Хук вызван вне `<RootProvider>` или страница не перерендерилась после внешнего изменения URL                |
+| Симптом                                  | Причина / решение                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `<Link>` перезагружает всю страницу      | Не загрузился client-entry (полная загрузка — fallback) или ссылка внешняя/якорная                      |
+| `push` не меняет страницу                | `push` до инициализации client-entry или маршрут не найден — проверьте `path` / `slug`                  |
+| `nav.params` пустой                      | Динамический сегмент объявлен через `path: '/users/:id'` или `slug: [':id']`; проверьте, что URL совпал |
+| `nav.query.tab` не обновляется           | Query меняется через `setQuery` / `push` / `replace`, прямая мутация объекта ничего не делает           |
+| Данные после перехода старые             | TTL-кэш `Service`; инвалидируйте точечно или используйте `nav.reload()`                                 |
+| `nav.reload()` не обновил данные         | Передан `cache: true` или лоадер не зависит от маршрута                                                 |
+| `data-active` не работает на вложенных   | Используйте `activeMatch="prefix"` / `useActiveLink(..., { match: 'prefix' })`                          |
+| `href()` бросает «catalog is not seeded» | Вызван на верхнем уровне модуля до client-entry; перенесите в компонент/обработчик                      |
+| `useHistoryState()` вернул `null`        | SSR/первый рендер или запись создана не tusten; значение появится после mount                           |
+| `useNavigation()` показывает старый путь | Хук вызван вне `<RootProvider>` или страница не перерендерилась после внешнего изменения URL            |
 
 ## Чек-лист
 
 - Для переходов в компонентах используйте `useNavigation()` и `<Link>`.
 - Для внешних ссылок, якорей и файлов — обычный `<a>`.
+- URL по id маршрута собирайте через `href()`, а не хардкодьте пути.
 - Динамические сегменты читайте из `nav.params`, query — из `nav.query`.
-- Меняйте query через новый URL и `push` / `replace`.
+- UI-состояние (таб, модалка, фильтр) держите в query через `setQuery` /
+  `useQueryState`; для фильтров, влияющих на данные, ставьте `{ reload: true }`.
+- Для вложенных меню используйте `activeMatch="prefix"` / `useActiveLink`.
 - Добавляйте `prefetch` на ссылки, куда пользователь часто ходит.
 - Для «обновить данные на странице» используйте `nav.reload()`, для одной
   таблицы — метод слайса.

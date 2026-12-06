@@ -4,7 +4,7 @@ import { serializeState, stringifyState } from '../serialize'
 import { runServerMiddleware } from '../run-server-middleware'
 import { resolveMeta } from '../../core/meta-resolver'
 import type { RootControllerProps } from '../../client/root-controller'
-import type { FactoryMap, MiddlewareDef, PageMeta, TustenRoute, TustenRouter } from '../../types'
+import type { FactoryMap, MiddlewareDef, PageHead, PageMeta, TustenRoute, TustenRouter } from '../../types'
 import type { I18nRequest } from './i18n-request'
 
 /** Дефолтная meta — используется как fallback для `<title>` и при ошибках. */
@@ -103,6 +103,8 @@ export interface PageDataOptions {
     fullUrl: string
     /** Спек кастомного Error-компонента (или `null`). */
     errorComponentSpec: string | null
+    /** Глобальные дополнения `<head>` (`client.head`) — дефолт для страницы. */
+    globalHead?: PageHead
 }
 
 /** Данные успешно подготовленной страницы. */
@@ -185,7 +187,7 @@ export async function loadPageData(options: PageDataOptions): Promise<PageData> 
             },
             globalStates,
         ),
-        resolveMeta(route, router, fullUrl, loadModule),
+        resolveMeta(route, router, fullUrl, loadModule, options.globalHead),
     ])
 
     const serialized = await serializeState(prefetchResult.slices, projectDir, clientDir)

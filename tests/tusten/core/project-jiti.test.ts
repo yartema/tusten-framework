@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProjectJiti } from '../../../packages/tusten/src/utils/project-jiti'
+import { createJitiForFile, createProjectJiti, createSideJiti } from '../../../packages/tusten/src/utils/project-jiti'
 
 /** Временный корень тестов. */
 let tmpRoot: string
@@ -56,5 +56,88 @@ describe('createProjectJiti', () => {
         const mod = (await jiti.import(join(dir, 'value.ts'))) as Record<string, unknown>
 
         expect(mod.named).toBe('named-exports')
+    })
+})
+
+describe('createSideJiti', () => {
+    it('выбирает конфиг клиентской стороны, а не корневой', async () => {
+        const dir = join(tmpRoot, 'side-client')
+        await mkdir(join(dir, 'client/User'), { recursive: true })
+        await mkdir(join(dir, 'client/HomePage'), { recursive: true })
+        await mkdir(join(dir, 'server/users'), { recursive: true })
+        await writeFile(
+            join(dir, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '*': ['./server/*'] } } }),
+        )
+        await writeFile(join(dir, 'client/tsconfig.json'), JSON.stringify({ compilerOptions: { baseUrl: '.' } }))
+        await writeFile(join(dir, 'client/User/u.ts'), `export default 'client-user'\n`)
+        await writeFile(join(dir, 'server/users/s.ts'), `export default 'server-users'\n`)
+        await writeFile(join(dir, 'client/HomePage/x.ts'), `import u from 'User/u'\nexport default u\n`)
+        await writeFile(join(dir, 'client/HomePage/y.ts'), `import s from 'users/s'\nexport default s\n`)
+
+        const jiti = createSideJiti(dir, join(dir, 'client'))
+
+        const clientMod = (await jiti.import(join(dir, 'client/HomePage/x.ts'))) as { default: string }
+        expect(clientMod.default).toBe('client-user')
+
+        // `server/` не виден клиентской стороне: корневой конфиг не участвует.
+        await expect(jiti.import(join(dir, 'client/HomePage/y.ts'))).rejects.toThrow(/Cannot find module/)
+    })
+
+    it('выбирает конфиг серверной стороны: клиентский bare-импорт не резолвится', async () => {
+        const dir = join(tmpRoot, 'side-server')
+        await mkdir(join(dir, 'client/User'), { recursive: true })
+        await mkdir(join(dir, 'server/users'), { recursive: true })
+        await writeFile(
+            join(dir, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '*': ['./client/*'] } } }),
+        )
+        await writeFile(join(dir, 'server/tsconfig.json'), JSON.stringify({ compilerOptions: { baseUrl: '.' } }))
+        await writeFile(join(dir, 'client/User/u.ts'), `export default 'client-user'\n`)
+        await writeFile(join(dir, 'server/users/s.ts'), `export default 'server-users'\n`)
+        await writeFile(join(dir, 'server/entry.ts'), `import s from 'users/s'\nexport default s\n`)
+        await writeFile(join(dir, 'server/entry-client.ts'), `import u from 'User/u'\nexport default u\n`)
+
+        const jiti = createSideJiti(dir, join(dir, 'server'))
+
+        const serverMod = (await jiti.import(join(dir, 'server/entry.ts'))) as { default: string }
+        expect(serverMod.default).toBe('server-users')
+
+        await expect(jiti.import(join(dir, 'server/entry-client.ts'))).rejects.toThrow(/Cannot find module/)
+    })
+
+    it('без конфига стороны использует корневой tsconfig (старое поведение)', async () => {
+        const dir = join(tmpRoot, 'side-fallback')
+        await mkdir(join(dir, 'server/users'), { recursive: true })
+        await writeFile(
+            join(dir, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '*': ['./server/*'] } } }),
+        )
+        await writeFile(join(dir, 'server/entry.ts'), `import { value } from 'users/s'\nexport default value\n`)
+        await writeFile(join(dir, 'server/users/s.ts'), `export const value = 'from-root-tsconfig'\n`)
+
+        const jiti = createSideJiti(dir, join(dir, 'server'))
+        const mod = (await jiti.import(join(dir, 'server/entry.ts'))) as { default: string }
+
+        expect(mod.default).toBe('from-root-tsconfig')
+    })
+})
+
+describe('createJitiForFile', () => {
+    it('выбирает ближайший tsconfig к загружаемому файлу', async () => {
+        const dir = join(tmpRoot, 'file-nearest')
+        await mkdir(join(dir, 'server/nested'), { recursive: true })
+        await writeFile(
+            join(dir, 'tsconfig.json'),
+            JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '*': ['./server/*'] } } }),
+        )
+        await writeFile(join(dir, 'server/nested/tsconfig.json'), JSON.stringify({ compilerOptions: { baseUrl: '.' } }))
+        await writeFile(join(dir, 'server/nested/local.ts'), `export default 'nested-local'\n`)
+        await writeFile(join(dir, 'server/nested/entry.ts'), `import local from 'local'\nexport default local\n`)
+
+        const jiti = createJitiForFile(dir, join(dir, 'server/nested/entry.ts'))
+        const mod = (await jiti.import(join(dir, 'server/nested/entry.ts'))) as { default: string }
+
+        expect(mod.default).toBe('nested-local')
     })
 })

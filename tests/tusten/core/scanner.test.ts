@@ -146,6 +146,69 @@ describe('scan', () => {
         await expect(scan(clientDir)).rejects.toThrow(/missing "id"/)
     })
 
+    it('globalLoaders: явный список — грузит только перечисленные, скан выключен', async () => {
+        const clientDir = join(tmpRoot, 'explicit-loaders')
+        await makeFile(
+            'explicit-loaders/Page/Page.loader.ts',
+            `export default { theme: { dataFactoryName: 'Page/theme:loader' } }`,
+        )
+        // Лежит рядом, но в списке его нет — исполняться не должен.
+        await makeFile(
+            'explicit-loaders/User/User.loader.ts',
+            `export default { userInfo: { dataFactoryName: 'User:loader' } }`,
+        )
+
+        const result = await scan(clientDir, undefined, {
+            globalLoaders: ['Page/Page'],
+        })
+        expect(result.loaderModules).toHaveLength(1)
+        expect(Object.keys(result.loaderModules[0].map)).toEqual(['theme'])
+        expect(result.loaderModules[0].file.replace(/\\/g, '/')).toContain('Page/Page.loader.ts')
+    })
+
+    it('globalLoaders: спека без расширения резолвится как configLoader', async () => {
+        const clientDir = join(tmpRoot, 'explicit-resolve')
+        await makeFile('explicit-resolve/Page/factories.ts', `export default { a: { dataFactoryName: 'A:loader' } }`)
+        await makeFile('explicit-resolve/User/User.loader.ts', `export default { b: { dataFactoryName: 'B:loader' } }`)
+        await makeFile('explicit-resolve/Mail/Mail.loader.ts', `export default { c: { dataFactoryName: 'C:loader' } }`)
+
+        const ok = await scan(clientDir, undefined, {
+            globalLoaders: ['Page/factories', 'User/User.loader', 'Mail/Mail'],
+        })
+        expect(ok.loaderModules.map((m) => Object.keys(m.map)[0])).toEqual(['a', 'b', 'c'])
+        expect(ok.loaderModules[0].file.replace(/\\/g, '/')).toContain('Page/factories.ts')
+        expect(ok.loaderModules[2].file.replace(/\\/g, '/')).toContain('Mail/Mail.loader.ts')
+    })
+
+    it('globalLoaders: обычный модуль важнее *.loader.ts при равных кандидатах', async () => {
+        const clientDir = join(tmpRoot, 'explicit-priority')
+        await makeFile('explicit-priority/Page/Page.ts', `export default { plain: { dataFactoryName: 'A:loader' } }`)
+        await makeFile(
+            'explicit-priority/Page/Page.loader.ts',
+            `export default { loader: { dataFactoryName: 'B:loader' } }`,
+        )
+
+        const result = await scan(clientDir, undefined, { globalLoaders: ['Page/Page'] })
+        expect(Object.keys(result.loaderModules[0].map)).toEqual(['plain'])
+    })
+
+    it('globalLoaders: неразрешимая спека — TustenError со списком кандидатов', async () => {
+        const clientDir = join(tmpRoot, 'explicit-missing')
+        await mkdir(clientDir, { recursive: true })
+        await expect(scan(clientDir, undefined, { globalLoaders: ['Mails/Nope'] })).rejects.toThrow(
+            /client\.globalLoaders: cannot resolve loader "Mails\/Nope"/,
+        )
+        await expect(scan(clientDir, undefined, { globalLoaders: ['Mails/Nope'] })).rejects.toThrow(/Mails\/Nope\.ts/)
+    })
+
+    it('globalLoaders: "auto" — то же, что отсутствие опции', async () => {
+        const clientDir = join(tmpRoot, 'explicit-auto')
+        await makeFile('explicit-auto/A.loader.ts', `export default { a: { dataFactoryName: 'A:loader' } }`)
+        const result = await scan(clientDir, undefined, { globalLoaders: 'auto' })
+        expect(result.loaderModules).toHaveLength(1)
+        expect(Object.keys(result.loaderModules[0].map)).toEqual(['a'])
+    })
+
     it('*.loader.ts без валидных фабрик — TustenError', async () => {
         const clientDir = join(tmpRoot, 'bad-loader')
         await makeFile('bad-loader/X.loader.ts', `export const x = { userInfo: {} }`)

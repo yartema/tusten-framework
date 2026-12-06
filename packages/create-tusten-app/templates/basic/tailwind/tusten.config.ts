@@ -27,9 +27,10 @@ export default defineConfig({
         // Если сжимает прокси или CDN — раскомментируйте:
         // compress: false,
     },
-    // Алиасы берутся из `compilerOptions.paths` в tsconfig.json — одна точка
-    // правды для редактора, `tsc` и Vite. Серверные модули (routes/plugins/
-    // middleware/RPC) грузятся через jiti, он тоже читает `paths`.
+    // Импорты внутри `client/` и `server/` — от корня своей папки:
+    // `Page/Factories/appInfo`, `app/App.meta` (см. side-tsconfig с `baseUrl`).
+    // `shared/*` резолвится в общий каталог через `paths`; Vite читает
+    // ближайший tsconfig к импортирующему файлу, jiti — конфиг стороны.
     vite: {
         resolve: {
             tsconfigPaths: true,

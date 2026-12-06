@@ -49,9 +49,18 @@ export interface FactoryImplementation<TState = unknown> {
         ctx: Record<string, unknown>,
     ) => Promise<unknown>
 
-    /** Класс слайса. */
-    slice: new () => Slice<TState>
+    /** Класс слайса. Необязателен: данные можно отдать зависимостям без слайса. */
+    slice?: new () => Slice<TState>
 
-    /** Динамическое обогащение `args` (мержится поверх `dataFactoryArguments`). */
-    getDataFactoryArguments?: () => Promise<Record<string, unknown>>
+    /**
+     * Динамическое обогащение `args` (мержится поверх `dataFactoryArguments`).
+     *
+     * @param args уже смерженные статические аргументы.
+     * @param deps уже загруженные зависимости.
+     * @returns патч аргументов.
+     */
+    getDataFactoryArguments?: (
+        args: Record<string, unknown>,
+        deps: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>
 }

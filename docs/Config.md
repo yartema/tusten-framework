@@ -9,7 +9,8 @@
 > Краткая версия — раздел «Конфиг» в корневом `README.md`.
 > Связанные руководства: [`Router.md`](Router.md) — маршруты и навигация,
 > [`Factories.md`](Factories.md) — данные страниц, [`Slices.md`](Slices.md) —
-> состояние, [`i18n.md`](i18n.md) — локализация.
+> состояние, [`Images.md`](Images.md) — изображения, [`ClientAPI.md`](ClientAPI.md) —
+> клиентский API, [`i18n.md`](i18n.md) — локализация.
 
 ## Содержание
 
@@ -45,8 +46,8 @@
   конфиг: фреймворк подставит `client/`, `server/`, `public/`, порт `3000`,
   SSR, сжатие и `/service`.
 - **Ранняя валидация.** Некорректные `i18n`, `publicDir`, `server.compress`,
-  `client.root.container` и структура файла дают `TustenError` при старте, а не
-  падение в середине запроса.
+  `client.images`, `client.spaShell`, `client.root.container` и структура файла
+  дают `TustenError` при старте, а не падение в середине запроса.
 - **Единая конфигурация для dev, build и start.** И dev-сервер, и обе
   production-сборки читают один и тот же объект; отдельный `vite.config.ts` не
   используется.
@@ -131,8 +132,10 @@ pnpm exec tusten dev
 | `server.plugins`                                   | корень проекта |
 | `middleware[].handler`                             | корень проекта |
 | `client.css[]`                                     | `clientDir`    |
+| `client.globalLoaders[]`                           | `clientDir`    |
 | `client.root.component`                            | `clientDir`    |
 | `client.components.error` / `loading` / `notFound` | `clientDir`    |
+| `client.spaShell.component`                        | `clientDir`    |
 | `build.outDir`                                     | корень проекта |
 
 - Пути внутри `client.*` задаются **без ведущего `./`**: `Page/Controller:Root`,
@@ -143,7 +146,7 @@ pnpm exec tusten dev
   абсолютные пути работают, но для переносимости лучше держать их
   относительными.
 - Спека модуля — `<file>:<export>` или `<file>` для default-export:
-  `Page/Controller:Root`, `shared/ErrorBoundary:ErrorBoundary`,
+  `Page/Controller:Root`, `components/ErrorBoundary:ErrorBoundary`,
   `layouts/Main`.
 
 ## Верхний уровень
@@ -204,7 +207,9 @@ config.ssr !== false && route.ssr !== false && query.noSSR !== 'true'
   страница должна рендериться на сервере.
 - `?noSSR=true` в URL принудительно отдаёт SPA-оболочку для текущего захода.
 - В SPA первый экран показывает `client.components.loading` (или встроенный
-  `RootLoading`), пока идёт prefetch и загрузка чанков.
+  `RootLoading`), пока идёт prefetch и загрузка чанков. До выполнения
+  `client.js` сервер отдаёт заглушку из `client.spaShell` — по умолчанию
+  спиннер с инлайн-CSS, поэтому белого экрана нет даже на медленной сети.
 - Отключение SSR не отключает RPC, API и статику — это только про HTML
   страниц. Глобальные и page-слайсы в SPA загружаются на клиенте.
 
@@ -252,14 +257,55 @@ export default defineConfig({
 ### `client.clientDir`
 
 Каталог с React-кодом. По умолчанию `client`. От него считаются `css`,
-`root.component`, `components.*`; в нём сканер ищет `*/router.ts` и
-`**/*.loader.ts`.
+`root.component`, `components.*`, `globalLoaders`; в нём сканер ищет
+`*/router.ts` и `**/*.loader.ts`.
 
 ```ts
 export default defineConfig({
     client: { clientDir: 'app' },
 })
 ```
+
+### `client.globalLoaders`
+
+Источник глобальных фабрик (`defineGlobalLoader`). По умолчанию `'auto'` —
+рекурсивный скан `clientDir` по `*.loader.ts` / `*.loader.js`.
+
+```ts
+export default defineConfig({
+    client: {
+        // По умолчанию: загрузчик находится сам, где бы он ни лежал в clientDir.
+        globalLoaders: 'auto',
+    },
+})
+```
+
+Строгий режим — явный список модулей. Спеки задаются как `configLoader`
+маршрута: от `clientDir`, без расширения и без `<export>`; скан выключен,
+посторонние `*.loader.ts` не исполняются:
+
+```ts
+export default defineConfig({
+    client: {
+        globalLoaders: ['Page/Page', 'User/User', 'Global/Global'],
+    },
+})
+```
+
+- `Page/Page` находит как обычный модуль (`Page/Page.ts`), так и привычный
+  `Page/Page.loader.ts`. Порядок кандидатов: `.ts`, `.js`, `.tsx`, `.jsx`,
+  `.mts`, `.cts`, `.mjs`, `.cjs`, затем `.loader.ts` / `.loader.js`.
+  Расширение можно указать явно: `Page/Page.loader` или `Page/Page.loader.ts`.
+- Неразрешимая спека → `TustenError` при старте (`tusten dev` / `build` / `start`)
+  со списком проверенных кандидатов.
+- Пустой массив запрещён: «нет глобальных фабрик» — это отсутствие
+  loader-модулей, а не пустой список, который легко принять за опечатку.
+- Абсолютные пути, `..` и `<file>:<export>` запрещены: список читается только
+  внутри `clientDir`, а loader — это карта целиком (default-export).
+- В строгом режиме файл на диске, которого нет в списке, **молча не загружается** —
+  это осознанная плата за явность.
+- Скан выполняется при старте процесса; новый или переименованный loader-файл
+  требует перезапуска dev-сервера (сборка подхватывает его сразу).
 
 ### `client.css`
 
@@ -337,6 +383,96 @@ SPA-навигации, поэтому в нём удобно держать п�
 `createRoot`. `tag: 'app-root'` убирает лишний `div`, но это всё равно
 элемент.
 
+### `client.document`
+
+Статичные атрибуты `<html>` и `<body>`: тема, `data-*`, `dir`, `style`.
+Пишутся в HTML сразу — SSR, SPA-shell, 404 и страницы ошибок, поэтому тема
+применяется до гидрации и без JS.
+
+```ts
+export default defineConfig({
+    client: {
+        document: {
+            html: { class: 'dark', 'data-theme': 'dark' },
+            body: { class: 'antialiased' },
+        },
+    },
+})
+```
+
+| Поле   | По умолчанию | Правила                                                                           |
+| ------ | ------------ | --------------------------------------------------------------------------------- |
+| `html` | `{}`         | Строки, числа и `true`. `false`/`null`/`undefined` пропускаются, `on*` запрещены. |
+| `body` | `{}`         | То же.                                                                            |
+
+- `<html lang>` выставляет i18n (locale запроса); `html.lang` из конфига — только
+  fallback, когда i18n выключен.
+- Атрибуты сортируются по имени, чтобы HTML был детерминированным.
+- Это **база для всех страниц**. Динамическая тема/атрибуты на страницу — через
+  `metaConfig.document` (на сервере и SPA-переходах): атрибуты страницы ложатся
+  поверх `client.document`, `class` склеивается.
+
+### `client.head`
+
+Дефолтные дополнения `<head>` для всего приложения: favicon, ссылки, preload
+шрифтов и `noscript`. Рендерятся в SSR, SPA-shell и 404; на SPA-переходах
+синхронизируются `applyPageMeta`.
+
+```ts
+export default defineConfig({
+    client: {
+        head: {
+            favicon: '/favicon.svg',
+            links: [{ rel: 'manifest', href: '/manifest.json' }],
+            fonts: [{ href: '/fonts/inter.woff2', type: 'font/woff2' }],
+        },
+    },
+})
+```
+
+| Поле       | По умолчанию | Описание                                              |
+| ---------- | ------------ | ----------------------------------------------------- |
+| `favicon`  | —            | `<link rel="icon" href>`.                             |
+| `links`    | `[]`         | `<link>`: canonical, manifest, preconnect, alternate. |
+| `fonts`    | `[]`         | Preload шрифтов (`crossorigin` по умолчанию `true`).  |
+| `noscript` | —            | Сырой HTML внутри `<noscript>` в `<head>`.            |
+
+- Приоритет: `client.head` → `metaConfig.head` → `MetaResult` из
+  `readMethod`/`getMetaCallback`.
+- `links`/`fonts` конкатенируются, `favicon`/`noscript` переопределяются.
+- Страница без своего `head` наследует глобальный.
+
+### `client.images`
+
+Оптимизация изображений для `<Image>`: responsive-варианты и конвертация в
+avif/webp. По умолчанию выключена — `<Image>` рендерит обычный `<img>`.
+
+```ts
+export default defineConfig({
+    client: {
+        images: {
+            widths: [320, 640, 960, 1280, 1920],
+            formats: ['avif', 'webp'],
+            quality: 75,
+        },
+    },
+})
+```
+
+| Поле      | По умолчанию                  | Правила                                                         |
+| --------- | ----------------------------- | --------------------------------------------------------------- |
+| `widths`  | `[320, 640, 960, 1280, 1920]` | Непустой массив целых 1–10000; сортируется, дубликаты убираются |
+| `formats` | `['avif', 'webp']`            | Непустой массив `'avif'` / `'webp'`                             |
+| `quality` | `75`                          | Целое 1–100                                                     |
+
+- `images: false` или отсутствие секции — оптимизация выключена.
+- Нужен опциональный пакет `sharp`: `pnpm add sharp`.
+- `tusten build` пишет варианты рядом с исходниками в `dist/client`
+  (`/photo-w640.avif`), `tusten dev` генерирует их на лету.
+- Если `sharp` не установлен, сборка с включённой оптимизацией падает с
+  понятной ошибкой; dev-сервер отдаёт оригиналы и предупреждает в консоли.
+- Подробно — [`Images.md`](Images.md).
+
 ### `client.components`
 
 Компоненты-обёртки для состояний приложения. Пути — от `clientDir` в формате
@@ -346,9 +482,9 @@ SPA-навигации, поэтому в нём удобно держать п�
 export default defineConfig({
     client: {
         components: {
-            error: 'shared/ErrorBoundary:ErrorBoundary',
-            loading: 'shared/Loading:Loading',
-            notFound: 'shared/NotFound:NotFound',
+            error: 'components/ErrorBoundary:ErrorBoundary',
+            loading: 'components/Loading:Loading',
+            notFound: 'components/NotFound:NotFound',
         },
     },
 })
@@ -366,6 +502,46 @@ export default defineConfig({
   режиме не загружается.
 - Нужный экспорт должен быть функцией. Если экспорта нет, используется
   встроенный fallback: `RootErrorBoundary` / `RootLoading` / `RootNotFound`.
+
+### `client.spaShell`
+
+Заглушка, которую сервер кладёт в контейнер приложения в SPA-режиме
+(`ssr: false`, `route.ssr: false`, `?noSSR=true`) до выполнения `client.js`.
+По умолчанию — встроенный спиннер с инлайн-CSS в `<head>`: пользователь видит
+загрузку сразу, а не белый экран на медленной сети. Рядом всегда рендерится
+`<noscript>` с просьбой включить JavaScript.
+
+```ts
+export default defineConfig({
+    client: {
+        // Встроенный спиннер (по умолчанию).
+        spaShell: 'skeleton',
+
+        // Пустой контейнер — прежнее поведение.
+        // spaShell: 'empty',
+
+        // Кастомная заглушка: путь от clientDir. Компонент рендерится на
+        // сервере через renderToStaticMarkup, без провайдеров и данных.
+        // spaShell: 'components/Skeleton:Shell',
+
+        // Объектная форма: fallback, если компонент не загрузился
+        // (по умолчанию 'skeleton').
+        // spaShell: { component: 'components/Skeleton:Shell', mode: 'empty' },
+    },
+})
+```
+
+- Компонент заглушки должен быть чистым презентационным: хуки данных
+  (`useSlice`, `useNavigation`) и провайдеры недоступны — HTML собирается
+  статически ещё до гидрации.
+- Строки `'skeleton'` и `'empty'` зарезервированы; для файла с таким именем
+  используйте объектную форму: `{ component: 'skeleton' }`.
+- Стили компонента из CSS-импортов попадают в SPA-шелл; для SSR-страниц они
+  не подключаются.
+- Ошибка загрузки или рендера компонента не роняет запрос: используется
+  `mode` (`'skeleton'` или `'empty'`), причина пишется в консоль.
+- Заглушка и `<noscript>` находятся внутри контейнера приложения: при
+  монтировании React заменяет их содержимым страницы.
 
 ## `server`
 
@@ -511,7 +687,6 @@ export default defineConfig({
         rpc: {
             enabled: true,
             url: '/service',
-            describe: true,
         },
     },
 })
@@ -521,7 +696,6 @@ export default defineConfig({
 | --------------- | ------------ | -------------------------------------------------- |
 | `enabled`       | `true`       | Включён ли RPC и скан `**/*.meta.ts` / `*.meta.js` |
 | `url`           | `'/service'` | URL endpoint'а (POST, одиночные и batch-запросы)   |
-| `describe`      | `true`       | Встроенный `System.Describe` (см. «Ограничения»)   |
 | `extendContext` | `undefined`  | Функция расширения `RpcContext` на каждый запрос   |
 
 ```ts
@@ -551,9 +725,25 @@ export default defineConfig({
   пустым. Если от него зависит авторизация, проверяйте `ctx.user` в методе.
 - `auth: true` у метода требует `ctx.user`; `auth: { roles: ['admin'] }` —
   одну из ролей в `ctx.user.roles`.
-- `internal: true` доступен только через `ctx.call`, снаружи — `-32601`.
-- `System.Describe` обрабатывается до поиска метода в реестре и возвращает
-  список объектов и методов.
+- `isService: true` (legacy `internal: true`) доступен только через
+  `ctx.call`, снаружи — `-32601`.
+- Framework не регистрирует служебных RPC-методов. Если нужен
+  `System.Describe`, объявите его в `server/*.meta.ts` и верните `ctx.describe()`:
+
+    ```ts
+    {
+        name: 'System.Describe',
+        comment: 'Описание RPC-объектов и методов',
+        result: { type: { kind: 'json' } },
+        handler: async (_params, ctx) => ctx.describe(),
+    }
+    ```
+
+    `ctx.describe()` отдаёт снимок реестра: `objects` с методами, `aliasName`,
+    `isService`, `comment`, `params`, `result`, `hooks` и `meta`.
+
+- Формат `params`/`result`, хуки, alias'ы и прикладные типы — в
+  [`docs/RPC.md`](RPC.md).
 
 `Service` из `@tusten/core` по умолчанию ходит на `/service`. Если меняете
 `server.rpc.url`, передавайте тот же URL в `Service` (и в `Service.call`).
@@ -601,7 +791,7 @@ export default defineConfig({
 
 ```ts
 export default defineConfig({
-    middleware: [{ id: 'logger', handler: 'client/shared/middleware/logger', side: 'both' }],
+    middleware: [{ id: 'logger', handler: 'client/middleware/logger', side: 'both' }],
 })
 ```
 
@@ -654,7 +844,7 @@ interface MiddlewareDef {
   используется, а `reply` в возврате останавливает цепочку.
 
 ```ts
-// client/shared/middleware/logger.ts
+// client/middleware/logger.ts
 export async function client(_params: Record<string, unknown>, ctx: { to: string }): Promise<void> {
     console.log('[nav]', ctx.to)
 }
@@ -732,28 +922,35 @@ export default defineConfig({
 работают и в dev, и в production-сборках. `server.proxy` — только dev: в
 production проксированием занимается инфраструктура.
 
-Алиасы из `tsconfig.json`:
+Импорты внутри сторон и `shared/`:
 
 ```json
+// client/tsconfig.json (аналогично server/tsconfig.json)
 {
+    "extends": "../tsconfig.json",
     "compilerOptions": {
-        "paths": {
-            "@/*": ["./client/*"],
-            "@server/*": ["./server/*"]
-        }
-    }
+        "baseUrl": ".",
+        "paths": { "shared/*": ["../shared/*"] }
+    },
+    "include": ["**/*.ts", "**/*.tsx", "**/*.d.ts"]
 }
 ```
 
-```ts
-export default defineConfig({
-    vite: { resolve: { tsconfigPaths: true } },
-})
-```
+Корневой `tsconfig.json` — только для `tusten.config.ts`; `client/**` и
+`server/**` в `include` не добавляйте, иначе `tsc -p .` проверит обе стороны
+по корневым правилам. `paths` из корневого конфига не должны наследоваться
+сторонами: значения считаются от `baseUrl` стороны.
 
-Серверные загрузчики (конфиг, `router.ts`, `*.loader.ts`, RPC, middleware,
-API) читают те же `paths` через `jiti`, поэтому `@/…` и `@server/…` работают
-одинаково в редакторе, `tsc`, Vite и Node.
+`resolve.tsconfigPaths` включён по умолчанию (`vite.resolve.tsconfigPaths: false`
+выключает). Vite берёт ближайший tsconfig к импортирующему файлу, поэтому
+`Page/...` и `shared/...` резолвятся без `@/`; jiti читает side-конфиг при
+загрузке серверных файлов. Старый вариант `@/` и `@server/` остаётся: `paths`
+в корневом tsconfig + `tsconfigPaths`. Side-конфиги его не наследуют, если
+задают свои `paths`.
+
+`shared/` может содержать `.ts` со значениями; `rootDir` в side-конфигах не
+задаётся (иначе `TS6059` на `shared/*.ts`). Внутри `shared/` используйте
+относительные импорты: ближайший tsconfig для этих файлов — корневой.
 
 ## `build`
 
@@ -846,6 +1043,8 @@ export default defineConfig({
 
     client: {
         clientDir: 'client',
+        // 'auto' — рекурсивный поиск *.loader.ts; массив — только перечисленные файлы.
+        globalLoaders: 'auto',
         css: ['styles/main.css'],
         root: {
             component: 'Page/Controller:Root',
@@ -859,9 +1058,9 @@ export default defineConfig({
             },
         },
         components: {
-            error: 'shared/ErrorBoundary:ErrorBoundary',
-            loading: 'shared/Loading:Loading',
-            notFound: 'shared/NotFound:NotFound',
+            error: 'components/ErrorBoundary:ErrorBoundary',
+            loading: 'components/Loading:Loading',
+            notFound: 'components/NotFound:NotFound',
         },
     },
 
@@ -874,7 +1073,6 @@ export default defineConfig({
         rpc: {
             enabled: true,
             url: '/service',
-            describe: true,
             // db и readUser — ваши серверные зависимости.
             extendContext: async (req) => ({
                 db,
@@ -889,7 +1087,7 @@ export default defineConfig({
     },
 
     middleware: [
-        { id: 'logger', handler: 'client/shared/middleware/logger', side: 'both' },
+        { id: 'logger', handler: 'client/middleware/logger', side: 'both' },
         { id: 'auth', handler: 'server/middleware/auth', side: 'server' },
     ],
 
@@ -933,16 +1131,23 @@ export default defineConfig({
 @import 'tailwindcss';
 ```
 
-### Алиасы `@/` и `@server/`
+### Импорты внутри `client/` и `server/`
 
-1. Опишите `compilerOptions.paths` в `tsconfig.json`.
-2. Включите `vite.resolve.tsconfigPaths: true`.
+1. Создайте `client/tsconfig.json` и `server/tsconfig.json` с `baseUrl: "."`
+   и `paths: { "shared/*": ["../shared/*"] }`.
+2. Оставьте в корневом `tsconfig.json` только `include: ["tusten.config.ts"]`
+   (без `paths`).
+3. `vite.resolve.tsconfigPaths` включён по умолчанию.
 
-```ts
-export default defineConfig({
-    vite: { resolve: { tsconfigPaths: true } },
-})
-```
+Теперь `import { usersService } from 'HomePage/Factories/usersList'` и
+`import type { AppInfo } from 'shared/app'` работают в редакторе, `tsc`, Vite
+и jiti. `shared/` может содержать не только типы, но и константы/утилиты;
+внутри `shared/` — относительные импорты.
+
+Старые алиасы `@/` и `@server/` — альтернатива для существующих проектов:
+`paths` в корневом `tsconfig.json` (side-конфиги его не наследуют).
+
+> `baseUrl` перебивает npm-пакеты: папка `client/react` заменит пакет `react`.
 
 ### Переменные окружения
 
@@ -1014,9 +1219,8 @@ export default defineConfig({
   `route.layout`, контейнер — в `client.root.container`.
 - **`runtimeConfig.public` пока не прокидывается в приложение.** Значения
   видны только в нормализованном конфиге.
-- **`server.rpc.describe: false` в текущей beta не отключает
-  `System.Describe`.** Флаг нормализуется, но встроенный метод продолжает
-  отвечать. Не используйте его как защиту: закрывайте `/service` через
+- **RPC-методов «из коробки» нет.** `System.Describe` и любые другие методы
+  объявляются приложением в `server/*.meta.ts`; закрывайте `/service` через
   `auth` у методов, `extendContext`/`user` или на уровне прокси/Fastify-плагина.
 - **Серверная middleware не выполняется при SPA-навигации.** В браузере
   работает клиентская цепочка; если она вернула `redirect`, переход уйдёт на
@@ -1049,6 +1253,7 @@ export default defineConfig({
 | `publicDir must be a non-empty path or false`               | Пустая строка или не-строка в `publicDir`                                                           |
 | `i18n.defaultLocale "…" must be one of i18n.locales`        | `defaultLocale` не входит в `locales`                                                               |
 | `i18n.key must be a valid cookie name`                      | Недопустимые символы/пробелы в имени cookie                                                         |
+| `client.images requires the optional "sharp" package`       | Включена оптимизация изображений, но `sharp` не установлен: `pnpm add sharp`                        |
 | `client.root.container.tag` / `event handler … not allowed` | Запрещённый тег или `on*` в `attributes`; используйте React-компоненты                              |
 | `server.routes not found`                                   | `server.routes` указывает на файл от корня проекта; проверьте путь и расширение                     |
 | `/service` → 404                                            | `rpc: false`, неверный `rpc.url` или клиент `Service` ходит на другой URL                           |
@@ -1082,11 +1287,17 @@ export default defineConfig({
 | Поле                        | По умолчанию                 |
 | --------------------------- | ---------------------------- |
 | `clientDir`                 | `'client'`                   |
+| `globalLoaders`             | `'auto'`                     |
 | `css`                       | `[]`                         |
 | `root.component`            | `null` (без обёртки)         |
 | `root.container.tag`        | `'div'`                      |
 | `root.container.id`         | `'root'`                     |
 | `root.container.attributes` | `{}`                         |
+| `document.html`             | `{}`                         |
+| `document.body`             | `{}`                         |
+| `head`                      | не задан                     |
+| `images`                    | `null` (выключено)           |
+| `spaShell`                  | `'skeleton'`                 |
 | `components.error`          | `null` → `RootErrorBoundary` |
 | `components.loading`        | `null` → `RootLoading`       |
 | `components.notFound`       | `null` → `RootNotFound`      |
@@ -1102,7 +1313,6 @@ export default defineConfig({
 | `plugins`           | `null`                                                      |
 | `rpc.enabled`       | `true`                                                      |
 | `rpc.url`           | `'/service'`                                                |
-| `rpc.describe`      | `true`                                                      |
 | `rpc.extendContext` | `undefined`                                                 |
 | `compress`          | `{ threshold: 1024, encodings: ['br', 'gzip'], ssr: true }` |
 | `compress: false`   | сжатие выключено                                            |
@@ -1119,10 +1329,12 @@ export default defineConfig({
 
 - [ ] `tusten.config.ts` лежит в корне проекта и имеет `export default`.
 - [ ] Пути в `client.*` заданы от `clientDir` без `./`.
+- [ ] `client.globalLoaders: []` не используется; спеки явного списка резолвятся в существующие модули.
 - [ ] `server.routes` указывает на файл, `server.plugins` — на каталог.
 - [ ] Для глобальной middleware, нужной на сервере, указан `side`.
 - [ ] `i18n.defaultLocale` входит в `i18n.locales`.
 - [ ] В `client.root.container.attributes` нет `on*`, `id` и `data-tusten-root`.
+- [ ] В `client.document.html/body` нет `on*`; `lang` оставлен i18n.
 - [ ] URL в `Service` совпадает с `server.rpc.url`.
 - [ ] `server.rpc.extendContext` наполняет `ctx.user`/`ctx.db`, если они нужны методам.
 - [ ] Vite-плагины (Tailwind и др.) лежат в `vite.plugins`, а не в отдельном `vite.config.ts`.

@@ -1,17 +1,6 @@
 import { Service, Slice } from '@tusten/core'
 import type { FactoryImplementation } from '@tusten/core'
-
-/**
- * Ответ `App.Info`.
- *
- * Форма совпадает с `server/app/App.meta.ts`. Тип описан здесь, чтобы клиентский
- * бандл не импортировал серверный модуль даже как тип; общий тип можно вынести
- * в `shared/` и импортировать из обеих сторон.
- */
-export interface AppInfo {
-    name: string
-    stack: string[]
-}
+import type { AppInfo } from 'shared/app'
 
 /** Слайс страницы: состояние приходит из SSR и живёт в реестре. */
 export class AppInfoSlice extends Slice<AppInfo> {}

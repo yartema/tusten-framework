@@ -12,8 +12,12 @@ function makeConfig(options: { root?: string | null; notFound?: string | null } 
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: options.root ?? null, container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: options.notFound ?? null },
         },
         server: {
@@ -22,7 +26,7 @@ function makeConfig(options: { root?: string | null; notFound?: string | null } 
             host: 'localhost',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],

@@ -22,8 +22,12 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: null, container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: null },
         },
         server: {
@@ -32,7 +36,7 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
             host: '0.0.0.0',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],

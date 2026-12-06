@@ -34,6 +34,9 @@ export function usePageMeta(opts: UsePageMetaOptions): void {
                 el.setAttribute(attr, tag.name)
                 document.head.appendChild(el)
             }
+            // Тег мог прийти из metaConfig страницы: после override он принадлежит
+            // компоненту, и applyPageMeta не должен снимать его на переходе.
+            el.removeAttribute('data-tusten-page-meta')
             el.setAttribute('content', tag.content)
         }
 

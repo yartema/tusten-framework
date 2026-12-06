@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildRouteTree } from '../../../packages/tusten/src/core/route-tree'
+import { matchRoute } from '../../../packages/tusten/src/core/url'
 import type { MiddlewareDef, ResolvedTustenConfig, TustenRoute } from '../../../packages/tusten/src/types'
 
 /**
@@ -25,8 +26,12 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: null, container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: null },
         },
         server: {
@@ -35,7 +40,7 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
             host: '0.0.0.0',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],
@@ -354,6 +359,67 @@ describe('buildRouteTree', () => {
             const tree = build([route])
             expect(tree.compiled[0].regexSource).toBe('^/blog/([a-z]+)$')
             expect(tree.compiled[0].paramNames).toEqual(['slug'])
+        })
+
+        it('компилирует алиасы после канонических паттернов', () => {
+            const route = makeRoute({ id: 'doc', path: '/doc/:guid', aliases: ['/d/:guid'] })
+            const tree = build([route])
+            expect(tree.compiled).toEqual([
+                { id: 'doc', path: '/doc/:guid', regexSource: '^/doc/([^/]+)$', paramNames: ['guid'] },
+                { id: 'doc', path: '/d/:guid', regexSource: '^/d/([^/]+)$', paramNames: ['guid'] },
+            ])
+        })
+
+        it('канонический паттерн побеждает алиас другого маршрута', () => {
+            const legacy = makeRoute({ id: 'legacy', path: '/legacy/:id', aliases: ['/blog/:id'] })
+            const current = makeRoute({ id: 'new', path: '/blog/new' })
+            const tree = build([legacy, current])
+
+            // Алиас добавлен после ВСЕХ канонических паттернов, поэтому
+            // статический /blog/new матчится раньше динамического алиаса.
+            expect(matchRoute('/blog/new', tree.compiled)?.routeId).toBe('new')
+            expect(matchRoute('/blog/hello', tree.compiled)).toEqual({
+                routeId: 'legacy',
+                params: { id: 'hello' },
+            })
+        })
+
+        it('бросает на дубль алиаса', () => {
+            const a = makeRoute({ id: 'a', path: '/a/:id', aliases: ['/same/:id'] })
+            const b = makeRoute({ id: 'b', path: '/b/:id', aliases: ['/same/:id'] })
+            expect(() => build([a, b])).toThrow(/Duplicate URL pattern/)
+        })
+
+        it('бросает, если имена параметров алиаса не совпадают', () => {
+            const route = makeRoute({ id: 'doc', path: '/doc/:guid', aliases: ['/d/:id'] })
+            expect(() => build([route])).toThrow(/alias .* params .* must match canonical params/)
+        })
+
+        it('бросает на относительный алиас', () => {
+            const route = makeRoute({ id: 'doc', path: '/doc/:guid', aliases: ['d/:guid'] })
+            expect(() => build([route])).toThrow(/alias must be an absolute path/)
+        })
+
+        it('предупреждает, если динамический маршрут перекрывает статический', () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+            const dynamic = makeRoute({ id: 'post', path: '/blog/:slug' })
+            const staticRoute = makeRoute({ id: 'new', path: '/blog/new' })
+
+            build([dynamic, staticRoute])
+
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('is shadowed by earlier dynamic route'))
+            warn.mockRestore()
+        })
+
+        it('не предупреждает, если статический маршрут объявлен раньше', () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+            const staticRoute = makeRoute({ id: 'new', path: '/blog/new' })
+            const dynamic = makeRoute({ id: 'post', path: '/blog/:slug' })
+
+            build([staticRoute, dynamic])
+
+            expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('is shadowed'))
+            warn.mockRestore()
         })
     })
 

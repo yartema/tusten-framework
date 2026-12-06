@@ -1,15 +1,6 @@
 import { Slice, Service } from '@tusten/core'
 import type { FactoryImplementation } from '@tusten/core'
-
-/** Данные пользователя. */
-export interface UserInfo {
-    id: number
-    name: string
-    /** Демонстрация Map (devalue). */
-    permissions: Map<string, boolean>
-    /** Демонстрация Date (devalue). */
-    createdAt: Date
-}
+import type { UserInfo } from 'shared/users'
 
 /** Сервис для Users.Read. */
 const usersService = new Service({ endpoint: 'Users', cache: 30000 })

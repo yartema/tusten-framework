@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ServerResponse } from 'node:http'
 import type { FastifyReply, FastifyRequest } from 'fastify'
-import type { TustenCompressEncoding } from '../../types'
+import type { ResolvedDocumentConfig, TustenCompressEncoding } from '../../types'
 import { buildDevErrorPage, buildProdErrorPage, createErrorId } from '../error-page'
 import {
     createCompressor,
@@ -29,6 +29,12 @@ export interface ResponderOptions {
     compression?: CompressionOptions | null
     /** `Accept-Encoding` запроса. */
     acceptEncoding?: string
+    /**
+     * Статичные атрибуты `<html>`/`<body>` для страниц ошибок.
+     *
+     * Нужны, чтобы 500 не выпадала из темы, заданной в `client.document`.
+     */
+    document?: ResolvedDocumentConfig
 }
 
 /**
@@ -225,8 +231,9 @@ export function createResponder(
                       errors: [err],
                       request: { method: req.method, url: req.url },
                       projectDir: options.projectDir,
+                      document: options.document,
                   })
-                : buildProdErrorPage(errorId)
+                : buildProdErrorPage(errorId, options.document)
             send(500, 'text/html; charset=utf-8', body)
         },
 

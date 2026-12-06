@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { promises as fs } from 'node:fs'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createJitiForFile } from '../utils/project-jiti'
 import type { ServerPluginDef, ServerPluginsOptions } from '../types'
 
 /**
@@ -32,7 +32,7 @@ export async function loadServerPlugins(projectDir: string, pluginsDir: string):
     for (const indexName of ['index.ts', 'index.js']) {
         const indexPath = path.join(abs, indexName)
         try {
-            const jiti = createProjectJiti(projectDir)
+            const jiti = createJitiForFile(projectDir, indexPath)
             const idxMod = (await jiti.import(indexPath, { default: true })) as ServerPluginsOptions | undefined
             if (idxMod && Array.isArray(idxMod.order)) order = idxMod.order
             break

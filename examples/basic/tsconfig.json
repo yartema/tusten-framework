@@ -1,11 +1,4 @@
 {
     "extends": "../../tsconfig.base.json",
-    "compilerOptions": {
-        "paths": {
-            "tusten": ["./node_modules/tusten/src/index.ts"],
-            "tusten/server": ["./node_modules/tusten/src/server.ts"],
-            "tusten/client": ["./node_modules/tusten/src/client/index.ts"]
-        }
-    },
-    "include": ["client/**/*.ts", "client/**/*.tsx", "server/**/*.ts", "server/**/*.tsx", "tusten.config.ts"]
+    "include": ["tusten.config.ts"]
 }

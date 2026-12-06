@@ -16,10 +16,12 @@ import { createI18nRequest, type SSRI18nRuntime } from './ssr/i18n-request'
 import { DEFAULT_PAGE_META, loadPageComponents, loadPageData } from './ssr/page-data'
 import { renderNotFoundBody } from './ssr/not-found'
 import { renderSpaShell } from './ssr/spa-shell'
+import { resolveSpaPlaceholder, type SpaPlaceholder } from './ssr/spa-placeholder'
 import { pipeSsrDocument } from './ssr/ssr-stream'
 import { queryToObject } from './ssr/query'
 import type { RootProviderComponent, SliceRegistryConstructor } from './ssr/contracts'
 import { collectParentIds, toClientRoute } from '../core/client-route'
+import { mergePageHead } from '../core/head'
 import { matchRoute } from '../core/url'
 import type {
     FactoryMap,
@@ -77,7 +79,7 @@ export interface SSRHandlerOptions {
  * Режимы:
  *   - SSR: React-рендер, `hydrateRoot` на клиенте.
  *   - SPA (`config.ssr === false` / `route.ssr === false` / `?noSSR=true`):
- *     пустой каркас, `createRoot` на клиенте.
+ *     каркас с заглушкой (`client.spaShell`), `createRoot` на клиенте.
  *
  * `__ROOT_STATE_STR__` — JSON-строка от `devalue.stringify`.
  *
@@ -115,6 +117,9 @@ export function createSSRHandler(options: SSRHandlerOptions) {
     // Контейнер приложения: настройки приходят из конфига, поэтому закрывающий
     // тег и атрибуты одинаковы для SSR, 404 и SPA-shell.
     const rootElement: ResolvedRootElement = config.client.root.container
+    // Атрибуты `<html>`/`<body>` статичны: не зависят от запроса, кроме `lang`
+    // (его подставляет i18n в buildHead).
+    const documentConfig = config.client.document
 
     const middlewareScript = buildMiddlewareScript(config.middleware)
     const documentTail = createDocumentTail({ rootElement, entryScript, middlewareScript })
@@ -170,6 +175,17 @@ export function createSSRHandler(options: SSRHandlerOptions) {
         entryScriptSrc,
     })
 
+    // Заглушка SPA-шела статична: в prod можно отрендерить кастомный компонент
+    // один раз и переиспользовать HTML. В dev кэш выключен — иначе HMR не увидит
+    // правки компонента.
+    const spaShellConfig = config.client.spaShell
+    let spaPlaceholderCache: Promise<SpaPlaceholder> | null = null
+    const getSpaPlaceholder = (): Promise<SpaPlaceholder> => {
+        if (isDev) return resolveSpaPlaceholder(spaShellConfig, loadModuleCached)
+        spaPlaceholderCache ??= resolveSpaPlaceholder(spaShellConfig, loadModuleCached)
+        return spaPlaceholderCache
+    }
+
     return async function handler(req: FastifyRequest, reply: FastifyReply): Promise<void> {
         reply.hijack()
 
@@ -182,6 +198,7 @@ export function createSSRHandler(options: SSRHandlerOptions) {
             fixStack,
             compression,
             acceptEncoding,
+            document: documentConfig,
         })
         const i18n = createI18nRequest({
             runtime: i18nRuntime,
@@ -229,12 +246,13 @@ export function createSSRHandler(options: SSRHandlerOptions) {
                         404,
                         'text/html; charset=utf-8',
                         buildHead(
-                            { title: '404', meta: [], microdata: {} },
+                            { title: '404', meta: [], microdata: {}, head: mergePageHead(config.client.head) },
                             {
                                 cssLinksHtml: assets.cssLinks({ mode: 'spa', route: null }),
                                 viteClientScript,
                                 locale: i18n.locale,
                                 rootElement,
+                                document: documentConfig,
                             },
                         ) +
                             body +
@@ -265,14 +283,17 @@ export function createSSRHandler(options: SSRHandlerOptions) {
             // ---- SPA ----
             if (!shouldSSR) {
                 // В SPA-режиме `readMethod`/`getMetaCallback` не вызываем:
-                // клиент подхватит meta через `usePageMeta`, если нужно.
+                // клиент подхватит meta через `usePageMeta`/`resolveMeta`, если нужно.
                 const spaMeta: PageMeta = {
                     title: route.metaConfig?.title ?? DEFAULT_PAGE_META.title,
                     meta: route.metaConfig?.meta ?? [],
                     microdata: route.metaConfig?.microdata ?? {},
+                    document: route.metaConfig?.document,
+                    head: mergePageHead(config.client.head, route.metaConfig?.head),
                 }
 
                 // Словарей нет: клиент догрузит их перед рендером, а locale сообщаем уже здесь.
+                const placeholder = await getSpaPlaceholder()
                 responder.send(
                     200,
                     'text/html; charset=utf-8',
@@ -282,8 +303,11 @@ export function createSSRHandler(options: SSRHandlerOptions) {
                         viteClientScript,
                         locale: i18n.locale,
                         rootElement,
+                        document: documentConfig,
                         documentTail,
                         i18nBoot: i18n.bootScript(),
+                        placeholderHtml: placeholder.html,
+                        headHtml: placeholder.headHtml,
                     }),
                     i18n.headers,
                 )
@@ -327,6 +351,7 @@ export function createSSRHandler(options: SSRHandlerOptions) {
                     projectDir,
                     fullUrl: `${origin}://${host}${req.url}`,
                     errorComponentSpec: config.client.components.error,
+                    globalHead: config.client.head,
                 })
             } catch (err) {
                 responder.fail('Prefetch error', err)
@@ -351,8 +376,11 @@ export function createSSRHandler(options: SSRHandlerOptions) {
 
             // Та же проекция, что и в клиентском routesData: root controller
             // обязан видеть одинаковый route на сервере и при гидрации.
+            // `path` — канонический шаблон маршрута (например, `/blog/:slug`),
+            // а не фактический URL: alias/динамический сегмент иначе разойдутся
+            // с routesData и дадут hydration mismatch.
             const clientRoute = toClientRoute(route, {
-                path: url,
+                path: routeTree.paths.get(route.id) ?? url,
                 parentIds: collectParentIds(route.id, routeTree.byId),
                 layoutChain: layoutChain ?? [],
             })
@@ -381,6 +409,7 @@ export function createSSRHandler(options: SSRHandlerOptions) {
                 viteClientScript,
                 locale: i18n.locale,
                 rootElement,
+                document: documentConfig,
             })
 
             pipeSsrDocument({

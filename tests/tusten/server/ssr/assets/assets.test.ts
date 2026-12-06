@@ -19,8 +19,12 @@ function makeConfig(overrides: Partial<ResolvedTustenConfig> = {}): ResolvedTust
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: 'shared/root', container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: null },
         },
         server: {
@@ -29,7 +33,7 @@ function makeConfig(overrides: Partial<ResolvedTustenConfig> = {}): ResolvedTust
             host: 'localhost',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],
@@ -239,8 +243,12 @@ describe('createAssetResolver: dev', () => {
             config: makeConfig({
                 client: {
                     clientDir: 'client',
+                    globalLoaders: 'auto',
                     css: ['global.css'],
                     root: { component: 'shared/root', container: { tag: 'div', id: 'root', attributes: {} } },
+                    document: { html: {}, body: {} },
+                    images: null,
+                    spaShell: { mode: 'skeleton', component: null },
                     components: { error: null, loading: null, notFound: null },
                 },
             }),

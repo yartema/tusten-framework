@@ -28,9 +28,9 @@ afterAll(async () => {
 })
 
 describe('serializeState', () => {
-    it('пустая карта — version 1, slices {}', async () => {
+    it('пустая карта — version 2, slices {}', async () => {
         const result = await serializeState(new Map(), tmpRoot, clientDir)
-        expect(result).toEqual({ version: 1, slices: {} })
+        expect(result).toEqual({ version: 2, slices: {} })
     })
 
     it('сериализует простой слайс', async () => {
@@ -100,13 +100,13 @@ describe('stringifyState — devalue roundtrip', () => {
     }
 
     it('plain object', () => {
-        const state: SerializedState = { version: 1, slices: {} }
+        const state: SerializedState = { version: 2, slices: {} }
         expect(roundtrip(state)).toEqual(state)
     })
 
     it('экранирует < (внутри строки)', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: {
                 x: { modulePath: '<script>', exportName: 'y', state: null, scope: 'page' },
             },
@@ -121,7 +121,7 @@ describe('stringifyState — devalue roundtrip', () => {
 
     it('Map roundtrip', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: {
                 u: { modulePath: '/u', exportName: 'U', state: new Map([['a', 1]]), scope: 'page' },
             },
@@ -134,7 +134,7 @@ describe('stringifyState — devalue roundtrip', () => {
     it('Date roundtrip', () => {
         const date = new Date('2024-01-01T00:00:00.000Z')
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: { d: { modulePath: '/d', exportName: 'D', state: date, scope: 'page' } },
         }
         const parsed = roundtrip(state)
@@ -144,7 +144,7 @@ describe('stringifyState — devalue roundtrip', () => {
 
     it('undefined roundtrip', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: { u: { modulePath: '/u', exportName: 'U', state: undefined, scope: 'page' } },
         }
         expect(roundtrip(state).slices.u.state).toBeUndefined()
@@ -152,7 +152,7 @@ describe('stringifyState — devalue roundtrip', () => {
 
     it('BigInt roundtrip', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: { b: { modulePath: '/b', exportName: 'B', state: 123n, scope: 'page' } },
         }
         expect(roundtrip(state).slices.b.state).toBe(123n)
@@ -160,7 +160,7 @@ describe('stringifyState — devalue roundtrip', () => {
 
     it('NaN и Infinity roundtrip', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: {
                 n: { modulePath: '/n', exportName: 'N', state: NaN, scope: 'page' },
                 i: { modulePath: '/i', exportName: 'I', state: Infinity, scope: 'page' },
@@ -173,7 +173,7 @@ describe('stringifyState — devalue roundtrip', () => {
 
     it('Set roundtrip', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: {
                 s: { modulePath: '/s', exportName: 'S', state: new Set([1, 2]), scope: 'page' },
             },
@@ -187,7 +187,7 @@ describe('stringifyState — devalue roundtrip', () => {
         const cyclic: Record<string, unknown> = { name: 'x' }
         cyclic.self = cyclic
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: { c: { modulePath: '/c', exportName: 'C', state: cyclic, scope: 'page' } },
         }
         const parsed = roundtrip(state)
@@ -200,7 +200,7 @@ describe('stringifyState — devalue roundtrip', () => {
 describe('stringifyState — ошибки', () => {
     it('бросает на функции в state', () => {
         const state: SerializedState = {
-            version: 1,
+            version: 2,
             slices: {
                 f: { modulePath: '/f', exportName: 'F', state: { fn: () => 1 }, scope: 'page' },
             },

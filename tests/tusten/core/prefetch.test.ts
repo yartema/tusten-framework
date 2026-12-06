@@ -653,3 +653,113 @@ describe('параллельная загрузка фабрик', () => {
         expect((states.get('g3') as { deps: string[] }).deps).toEqual(['g1'])
     })
 })
+
+describe('slice опционален и getDataFactoryArguments(args, deps)', () => {
+    it('фабрика без slice: данные доступны зависимостям, но не едет в slices/registry', async () => {
+        const reg = makeRegistry()
+        const factoryMap: FactoryMap = {
+            shared: { dataFactoryName: 'm:shared' },
+            page: { dataFactoryName: 'm:page', dependencies: ['shared'] },
+        }
+        const result = await runPagePrefetch(
+            {
+                route: makeRoute(),
+                globalRegistry: {},
+                loadModule: makeLoadModule({
+                    'm:shared': {
+                        loadData: async () => ({ shared: true }),
+                    },
+                    'm:page': {
+                        loadData: async (_args: Record<string, unknown>, deps: Record<string, unknown>) => ({ deps }),
+                        slice: AnySlice,
+                    },
+                    'Root:getConfig': () => factoryMap,
+                }),
+                registry: reg as never,
+                router: makeRouter(),
+            },
+            new Map(),
+        )
+
+        expect(result.states.get('shared')).toEqual({ shared: true })
+        expect(result.slices.has('shared')).toBe(false)
+        expect(result.slices.has('page')).toBe(true)
+        expect((result.states.get('page') as { deps: Record<string, unknown> }).deps.shared).toEqual({
+            shared: true,
+        })
+    })
+
+    it('глобальный загрузчик без slice не едет в slices', async () => {
+        const reg = makeRegistry()
+        const globalRegistry: FactoryMap = {
+            shared: { dataFactoryName: 'g:shared' },
+        }
+        const globalStates = await runGlobalPrefetch({
+            route: makeRoute(['shared']),
+            globalRegistry,
+            loadModule: makeLoadModule({
+                'g:shared': {
+                    loadData: async () => ({ shared: true }),
+                },
+            }),
+            registry: reg as never,
+            router: makeRouter(),
+        })
+
+        const result = await runPagePrefetch(
+            {
+                route: makeRoute(['shared']),
+                globalRegistry,
+                loadModule: makeLoadModule({
+                    'Root:getConfig': () => ({}),
+                }),
+                registry: reg as never,
+                router: makeRouter(),
+            },
+            globalStates,
+        )
+
+        expect(result.states.get('shared')).toEqual({ shared: true })
+        expect(result.slices.has('shared')).toBe(false)
+    })
+
+    it('получает статические args и deps', async () => {
+        const captured: { args?: Record<string, unknown>; deps?: Record<string, unknown> } = {}
+        const factoryMap: FactoryMap = {
+            dep: { dataFactoryName: 'm:dep' },
+            page: {
+                dataFactoryName: 'm:page',
+                dependencies: ['dep'],
+                dataFactoryArguments: { limit: 5 },
+            },
+        }
+        await runPagePrefetch(
+            {
+                route: makeRoute(),
+                globalRegistry: {},
+                loadModule: makeLoadModule({
+                    'm:dep': makeImpl('dep'),
+                    'm:page': {
+                        loadData: async () => null,
+                        slice: AnySlice,
+                        getDataFactoryArguments: async (
+                            args: Record<string, unknown>,
+                            deps: Record<string, unknown>,
+                        ) => {
+                            captured.args = { ...args }
+                            captured.deps = deps
+                            return { offset: 10 }
+                        },
+                    },
+                    'Root:getConfig': () => factoryMap,
+                }),
+                registry: makeRegistry() as never,
+                router: makeRouter(),
+            },
+            new Map(),
+        )
+
+        expect(captured.args).toEqual({ limit: 5 })
+        expect(captured.deps?.dep).toBeDefined()
+    })
+})

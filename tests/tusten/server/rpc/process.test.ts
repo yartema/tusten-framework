@@ -196,6 +196,38 @@ describe('processOne', () => {
         })
     })
 
+    describe('ctx.describe', () => {
+        it('System.Describe не встроен: без регистрации -32601', async () => {
+            const reg = makeRegistry()
+            const res = await processOne(makeRequest({ method: 'System.Describe' }), 1, reg, 'req', {})
+            expect(res.error?.code).toBe(ERROR_CODES.METHOD_NOT_FOUND)
+        })
+
+        it('прикладной метод может вернуть описание реестра', async () => {
+            const reg = new RpcRegistry()
+            reg.add({
+                name: 'System',
+                methods: {
+                    Describe: {
+                        description: 'Описание RPC',
+                        handler: async (_params, ctx) => ctx.describe(),
+                    },
+                },
+            })
+
+            const res = await processOne(makeRequest({ method: 'System.Describe' }), 1, reg, 'req', {})
+            expect(res.error).toBeUndefined()
+
+            const objects = (
+                res.result as {
+                    objects: Array<{ name: string; methods: Array<{ fullName: string }> }>
+                }
+            ).objects
+            expect(objects[0].name).toBe('System')
+            expect(objects[0].methods[0].fullName).toBe('System.Describe')
+        })
+    })
+
     describe('auth', () => {
         it('-32001 на auth: true без user', async () => {
             const reg = makeRegistry({

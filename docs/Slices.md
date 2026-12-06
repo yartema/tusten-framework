@@ -4,8 +4,9 @@
 Компоненты читают его через `useSlice` / `useStrictSlice` / `useSliceRef`,
 а мутируют через `setState`.
 
-> Про то, откуда берутся данные, — [`Factories.md`](Factories.md). Краткая
-> версия — раздел «Данные» в корневом `README.md`.
+> Про то, откуда берутся данные, — [`Factories.md`](Factories.md); про
+> `Record`/`RecordSet`/`DataSet`/`Query`/`Memory`/`Service` — [`Data.md`](Data.md).
+> Краткая версия — раздел «Данные» в корневом `README.md`.
 
 ## Содержание
 
@@ -15,6 +16,7 @@
 - [`_initState`: как собрать состояние](#_initstate-как-собрать-состояние)
 - [Чтение и `setState`](#чтение-и-setstate)
 - [Хуки](#хуки)
+- [`ListSlice` и `ItemSlice`](#listslice-и-itemslice)
 - [Жизненный цикл](#жизненный-цикл)
 - [Page-scoped и global](#page-scoped-и-global)
 - [SSR, гидратация и сериализация](#ssr-гидратация-и-сериализация)
@@ -32,10 +34,13 @@
   computed-поля, методы-действия, нормализация данных.
 - `slice.state` — чтение; `slice.setState()` — патч + уведомление подписчиков.
 - Для plain-объектов `setState` **мержит** поля, а не заменяет объект целиком.
-- `useSlice` / `useStrictSlice` / `useSliceRef` — подписка из React.
+- `useSlice` / `useStrictSlice` / `useSliceRef` — подписка из React;
+  `useRecord` / `useRecordSet` — подписка на live-записи data-слоя.
+- `ListSlice` / `ItemSlice` — готовые слайсы для `RecordSet` / `Record`.
 - Page-слайсы живут до конца страницы, global — до перезагрузки приложения.
-- SSR: состояние и `config` едут в `__ROOT_STATE_STR__`, гидратация не
-  перезапускает `loadData`.
+- SSR: `slice.getPlain()` (wire/маркеры) и `config` едут в
+  `__ROOT_STATE_STR__` (`version: 2`), клиент вызывает `hydrateFromState` и не
+  перезапускает `loadData`/`_initState`.
 - `destroy()` снимает подписчики и освобождает ресурсы; после него `setState`
   игнорируется.
 
@@ -156,10 +161,26 @@ protected override _initState(result: unknown, config?: unknown) {
 Функции и методы в состоянии не сериализуются: на сервере они создаются для
 рендера, на клиенте — заново при гидратации. Поэтому в `_initState` нельзя
 завязываться на окружение; действия, которым нужен `setState`, удобнее держать
-в самом классе слайса.
+в самом классе слайса. Функцию, которая должна пережить SSR, регистрируйте
+через `defineFunction` — она восстановится из реестра.
 
-Повторный `hydrate` — ошибка (`Slice: hydrate уже вызывался`). Для обновления
-состояния используйте `setState`.
+`_initState` обязан вернуть **live**-состояние. Если `loadData` вернул
+`DataSet` (транспорт), достаньте из него `RecordSet`/`Record`:
+
+```ts
+protected override _initState(result: DataSet): RecordSet<UserData> {
+    return result.getAll()
+}
+```
+
+`DataSet` в state и сырой wire после `_initState` — `TustenError` с подсказкой
+`getAll()`/`getRow()`. Подробно — [`Data.md`](Data.md#state-и-слайсы).
+
+На сервере используется `hydrate(result, config)` — с `_initState`. На клиенте
+при гидратации вызывается `hydrateFromState(plain, config)`: он восстанавливает
+live-сущности из wire/`_type`-маркеров и **не** вызывает `_initState`.
+Повторный `hydrate`/`hydrateFromState` — ошибка (`Slice: hydrate уже
+вызывался`). Для обновления состояния используйте `setState`.
 
 ## Чтение и `setState`
 
@@ -226,11 +247,13 @@ unsubscribe()
 Все три хука требуют `<RootProvider>` (его создаёт tusten автоматически в
 client-entry) и работают в root controller, layouts и страницах.
 
-| Хук                      | Возвращает       | Подписка на `state`            | Поведение при отсутствии |
-| ------------------------ | ---------------- | ------------------------------ | ------------------------ |
-| `useSlice<T>(key)`       | `T \| undefined` | да                             | `undefined`              |
-| `useStrictSlice<T>(key)` | `T`              | да                             | бросает `TustenError`    |
-| `useSliceRef<T>(key)`    | `T \| undefined` | нет (только на смену инстанса) | `undefined`              |
+| Хук                      | Возвращает                  | Подписка на `state`              | Поведение при отсутствии |
+| ------------------------ | --------------------------- | -------------------------------- | ------------------------ |
+| `useSlice<T>(key)`       | `T \| undefined`            | да                               | `undefined`              |
+| `useStrictSlice<T>(key)` | `T`                         | да                               | бросает `TustenError`    |
+| `useSliceRef<T>(key)`    | `T \| undefined`            | нет (только на смену инстанса)   | `undefined`              |
+| `useRecord<T>(key)`      | `Record<T> \| undefined`    | да (мутации записи)              | `undefined`              |
+| `useRecordSet<T>(key)`   | `RecordSet<T> \| undefined` | да (мутации коллекции и записей) | `undefined`              |
 
 ```tsx
 const user = useSlice<UserInfoSlice>('userInfo')
@@ -251,20 +274,62 @@ actions?.setState({ total: 0 })
   забыли `dependencies`); ошибку поймает `RootErrorBoundary`.
 - `useSliceRef` — кнопки/обработчики, которым нужен только сам слайс, а не его
   состояние.
+- `useRecord`/`useRecordSet` — когда state слайса — ровно `Record`/`RecordSet`
+  (как у `ItemSlice`/`ListSlice`). Хуки ререндерят на `record.set(...)`,
+  `delete()`, `acceptChanges()`, `add/remove/setItems`, включая
+  `records.at(0).set(...)`. `useSlice` на мутации записи не ререндерит — это
+  by design.
+
+```tsx
+const user = useRecord<UserData>('user')
+const list = useRecordSet<UserData>('users')
+
+user?.set('name', 'Jane') // ре-рендер useRecord
+list?.at(0)?.set('name', 'Jane') // ре-рендер useRecordSet
+```
 
 Смена инстанса (SPA-переход, `reload`, `adoptPage`) автоматически
 переподписывает хук: новые `setState` вызывают ре-рендер.
+
+## `ListSlice` и `ItemSlice`
+
+Готовые слайсы для data-слоя. `loadData` возвращает `DataSet` (или live
+`RecordSet`/`Record`, или plain-ответ), а слайс кладёт в state live-значение:
+
+```ts
+import { ListSlice, Query, type FactoryImplementation, type RecordSet } from '@tusten/core'
+
+export class UserListSlice extends ListSlice<UserData> {}
+
+export const UserListLoader: FactoryImplementation<RecordSet<UserData>> = {
+    async loadData() {
+        return users.query(new Query().limit(10))
+    },
+    slice: UserListSlice,
+}
+```
+
+- `ListSlice<T>`: state — `RecordSet<T>`, `_initState` — `result.getAll()`;
+  без данных — пустой `RecordSet`.
+- `ItemSlice<T>`: state — `Record<T> | null`, `_initState` — `result.getRow()`;
+  без записи — `null`.
+- Оба наследуют `Slice`, поэтому `setState`, `subscribe`, `destroy` работают
+  как обычно.
+- `DataSet` в state не попадает: это транспорт (`getAll()`/`getRow()`).
+  Подробно — [`Data.md`](Data.md#state-и-слайсы).
 
 ## Жизненный цикл
 
 ```text
 new Slice()
-  → hydrate(result, config)   // один раз
+  → hydrate(result, config)             // SSR/SPA: _initState → live
+  → или hydrateFromState(plain, config) // гидрация: без _initState
   → state / setState / subscribe
-  → destroy()                 // навигация, reload, конец жизни страницы
+  → destroy()                           // навигация, reload, конец жизни страницы
 ```
 
-- `hydrate` вызывается ядром: создавать слайсы вручную в компонентах не нужно.
+- `hydrate`/`hydrateFromState` вызываются ядром: создавать слайсы вручную в
+  компонентах не нужно.
 - `destroy()` снимает подписчиков и очищает state. После него `state` —
   `undefined`, `setState` — no-op, `subscribe` — пустая отписка.
 - Если переопределяете `destroy()`, **обязательно** вызывайте `super.destroy()`:
@@ -331,12 +396,13 @@ release()
 
 ```ts
 {
-    version: 1,
+    version: 2,
     slices: {
         UserList: {
             modulePath: '/client/HomePage/Factories/usersList.ts',
             exportName: 'UserListSlice',
-            state: { users: [...] },
+            // slice.getPlain(): wire/`_type`-маркеры, а не loadData-результат
+            state: { _type: 'recordset', _record: 'User', d: [...], s: [...] },
             config: { limit: 10 },
             scope: 'page',
         },
@@ -344,10 +410,16 @@ release()
 }
 ```
 
+- `state` — это `slice.getPlain()`, а не результат `loadData`. Поэтому
+  `Record`/`RecordSet` едут компактным wire (`toJSON()` за O(1)), а
+  `Service`/`Memory`/`Query` — `_type`-маркерами.
 - Строка сериализуется `devalue`, поэтому поддерживаются `Map`, `Set`, `Date`,
   `BigInt`, `undefined`, `NaN`, `Infinity`, `-0` и циклические ссылки.
-- **Функции не сериализуются.** Всё, что нельзя положить в данные, создавайте
-  в `_initState` — на сервере и на клиенте оно будет создано заново.
+- **Функции не сериализуются.** В state можно положить только функцию,
+  зарегистрированную через `defineFunction`; незарегистрированная — ошибка.
+- `version: 1` (старый формат с `loadData`-результатом) несовместим: клиент
+  отклоняет снимок и пишет понятную ошибку.
+- `DataSet` в state не кладётся: `_initState` извлекает `getAll()`/`getRow()`.
 - `config` — статические `dataFactoryArguments` фабрики. Благодаря нему
   `_initState(result, config)` получает одинаковые аргументы на сервере и при
   гидратации.
@@ -356,8 +428,9 @@ release()
 - Объём state влияет на TTFB и размер HTML. Не дублируйте в слайсах то, что уже
   есть в глобальном слайсе, и не храните там огромные списки без пагинации.
 
-На гидратации `loadData` повторно **не вызывается**: состояние берётся из
-`__ROOT_STATE_STR__` и передаётся в `hydrate(state, config)`.
+На гидратации `loadData` и `_initState` повторно **не вызываются**: состояние
+берётся из `__ROOT_STATE_STR__` и передаётся в `hydrateFromState(state, config)`,
+который восстанавливает live-сущности из wire/`_type`-маркеров.
 
 ## SPA-навигация и `reload()`
 
@@ -491,51 +564,59 @@ React не увидит обновление.
 
 ## Частые ошибки
 
-| Симптом                                | Причина                                                                                 |
-| -------------------------------------- | --------------------------------------------------------------------------------------- |
-| `Slice "x" not found in registry`      | `useStrictSlice` до загрузки, опечатка в ключе, нет `prefetchConfig` или `dependencies` |
-| `useSlice(...)` возвращает `undefined` | маршрут не объявил фабрику/глобальную зависимость; ключ не совпадает с `FactoryMap`     |
-| `state` равен `undefined`              | `hydrate` ещё не вызывался (ручное создание слайса)                                     |
-| `setState` не вызывает ре-рендер       | мутация на месте, то же значение по `Object.is`, слайс уничтожен                        |
-| Warning `setState on destroyed slice`  | запись после навигации/`destroy()`; используйте актуальный слайс из хука                |
-| `devalue cannot stringify non-POJOs`   | в `loadData` попала функция или экземпляр класса — перенесите в `_initState`            |
-| Hydration mismatch                     | `_initState` зависит от `Date.now()` / `Math.random()` / `window`                       |
-| Старые данные после `reload()`         | кэш `Service`: `reload()` без `cache: true` его сбрасывает; проверьте `loadData`        |
-| Слайс «пропал» после перехода          | page-слайс живёт только на своей странице; для общих данных нужен global                |
-| Память растёт после переходов          | в `destroy()` не освобождены таймеры/подписки                                           |
+| Симптом                                | Причина                                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `Slice "x" not found in registry`      | `useStrictSlice` до загрузки, опечатка в ключе, нет `prefetchConfig` или `dependencies`                       |
+| `useSlice(...)` возвращает `undefined` | маршрут не объявил фабрику/глобальную зависимость; ключ не совпадает с `FactoryMap`                           |
+| `state` равен `undefined`              | `hydrate` ещё не вызывался (ручное создание слайса)                                                           |
+| `setState` не вызывает ре-рендер       | мутация на месте, то же значение по `Object.is`, слайс уничтожен                                              |
+| Warning `setState on destroyed slice`  | запись после навигации/`destroy()`; используйте актуальный слайс из хука                                      |
+| `devalue cannot stringify non-POJOs`   | в state попала незарегистрированная функция или чужой экземпляр класса; используйте `defineFunction`/`Record` |
+| `DataSet нельзя хранить в state`       | `_initState` вернул транспортный контейнер — верните `result.getAll()`/`result.getRow()`                      |
+| `В state попали сырые wire-данные`     | `_initState` вернул wire напрямую — верните live `Record`/`RecordSet`                                         |
+| Hydration mismatch                     | `_initState` зависит от `Date.now()` / `Math.random()` / `window`                                             |
+| Старые данные после `reload()`         | кэш `Service`: `reload()` без `cache: true` его сбрасывает; проверьте `loadData`                              |
+| Слайс «пропал» после перехода          | page-слайс живёт только на своей странице; для общих данных нужен global                                      |
+| Память растёт после переходов          | в `destroy()` не освобождены таймеры/подписки                                                                 |
 
 ## Справочник API
 
-| API                                 | Импорт                | Назначение                                |
-| ----------------------------------- | --------------------- | ----------------------------------------- |
-| `Slice<T>`                          | `@tusten/core`        | базовый слайс с identity-`_initState`     |
-| `AbstractSlice<T>`                  | `@tusten/core`        | полностью кастомный слайс                 |
-| `SliceRegistry`                     | `@tusten/core`        | реестр page/global-слайсов                |
-| `SlicePatch<T>` / `SliceUpdater<T>` | `@tusten/core`        | типы аргумента `setState`                 |
-| `useSlice`                          | `@tusten/core/client` | слайс + подписка на `state`               |
-| `useStrictSlice`                    | `@tusten/core/client` | как `useSlice`, но бросает при отсутствии |
-| `useSliceRef`                       | `@tusten/core/client` | слайс без подписки на `state`             |
+| API                                 | Импорт                | Назначение                                   |
+| ----------------------------------- | --------------------- | -------------------------------------------- |
+| `Slice<T>`                          | `@tusten/core`        | базовый слайс с identity-`_initState`        |
+| `AbstractSlice<T>`                  | `@tusten/core`        | полностью кастомный слайс                    |
+| `ListSlice<T>` / `ItemSlice<T>`     | `@tusten/core`        | state — `RecordSet<T>` / `Record<T> \| null` |
+| `SliceRegistry`                     | `@tusten/core`        | реестр page/global-слайсов                   |
+| `SlicePatch<T>` / `SliceUpdater<T>` | `@tusten/core`        | типы аргумента `setState`                    |
+| `useSlice`                          | `@tusten/core/client` | слайс + подписка на `state`                  |
+| `useStrictSlice`                    | `@tusten/core/client` | как `useSlice`, но бросает при отсутствии    |
+| `useSliceRef`                       | `@tusten/core/client` | слайс без подписки на `state`                |
+| `useRecord` / `useRecordSet`        | `@tusten/core/client` | подписка на мутации live-записи/коллекции    |
 
 ### Методы слайса
 
-| Метод / свойство             | Что делает                                              |
-| ---------------------------- | ------------------------------------------------------- |
-| `state`                      | текущее состояние (`undefined` до `hydrate`/`setState`) |
-| `hydrate(result, config?)`   | инициализация (один раз, вызывает ядро)                 |
-| `setState(patch \| updater)` | обновить state и уведомить подписчиков                  |
-| `reset()`                    | вернуть состояние первого `hydrate`/`setState`          |
-| `subscribe(listener)`        | подписка; возвращает отписку                            |
-| `destroy()`                  | снять подписчиков, очистить state                       |
-| `isDestroyed()`              | уничтожен ли слайс                                      |
-| `getServerSnapshot()`        | snapshot для React (`=== state`)                        |
-| `getState()`                 | устаревший алиас `state`                                |
-| `dispose()`                  | устаревший алиас `destroy()`                            |
+| Метод / свойство                   | Что делает                                              |
+| ---------------------------------- | ------------------------------------------------------- |
+| `state`                            | текущее состояние (`undefined` до `hydrate`/`setState`) |
+| `hydrate(result, config?)`         | SSR/SPA: `_initState` → live (один раз, вызывает ядро)  |
+| `hydrateFromState(plain, config?)` | гидратация: `restoreFromPlain`, без `_initState`        |
+| `getPlain()`                       | wire/`_type`-маркеры для `__ROOT_STATE_STR__`           |
+| `getVersion()`                     | номер версии состояния (растёт на hydrate/setState)     |
+| `setState(patch \| updater)`       | обновить state и уведомить подписчиков                  |
+| `reset()`                          | вернуть состояние первого `hydrate`/`setState`          |
+| `subscribe(listener)`              | подписка; возвращает отписку                            |
+| `destroy()`                        | снять подписчиков, очистить state                       |
+| `isDestroyed()`                    | уничтожен ли слайс                                      |
+| `getServerSnapshot()`              | snapshot для React (`=== state`)                        |
+| `getState()`                       | устаревший алиас `state`                                |
+| `dispose()`                        | устаревший алиас `destroy()`                            |
 
 ## Чек-лист
 
 - [ ] Ключ слайса совпадает с ключом `FactoryMap`.
 - [ ] `_initState` детерминирован и не трогает браузерные API.
-- [ ] В `loadData` нет функций и экземпляров классов.
+- [ ] `_initState` возвращает live `Record`/`RecordSet`, а не `DataSet`/wire.
+- [ ] Функции в state зарегистрированы через `defineFunction`.
 - [ ] `setState` получает новый объект/массив, а не мутирует старый.
 - [ ] Page-слайсы не используются как «общие» между страницами.
 - [ ] Для общих данных объявлена глобальная фабрика и `dependencies`.

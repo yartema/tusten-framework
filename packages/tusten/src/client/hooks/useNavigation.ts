@@ -64,6 +64,7 @@ export function useNavigation(): TustenNavigation {
             replace: router.replace,
             back: router.back,
             prefetch: router.prefetch,
+            setQuery: router.setQuery,
             reload: router.reload,
         }),
         [ctx, router, pending],

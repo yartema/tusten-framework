@@ -1,5 +1,5 @@
 import { TustenError } from './errors'
-import { compileRoute, computePath } from './url'
+import { compilePath, compileRoute, computePath } from './url'
 import type { CompiledRoute, MiddlewareDef, ResolvedTustenConfig, RouteTree, TustenRoute } from '../types'
 
 /**
@@ -20,6 +20,22 @@ function normalizeLayout(layout: string | string[] | false, routeId: string): st
         // `./` — лишний шум: пути задаются от `clientDir`.
         return spec.trim().replace(/^\.\//, '')
     })
+}
+
+/**
+ * Проверяет, что наборы имён параметров совпадают.
+ *
+ * Порядок не важен: `matchRoute` возвращает объект, а не массив. Важны сами
+ * имена — иначе `nav.params` и аргументы лоадеров зависели бы от входного URL.
+ *
+ * @param a первый набор.
+ * @param b второй набор.
+ * @returns `true`, если наборы равны.
+ */
+function sameParamSet(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false
+    const set = new Set(a)
+    return b.every((name) => set.has(name))
 }
 
 /**
@@ -217,6 +233,36 @@ export function buildRouteTree(
     const paths = new Map<string, string>()
     const compiled: CompiledRoute[] = []
     const seenPatterns = new Map<string, string>()
+    const regexSeen = new Map<string, string>()
+    const canonicalParams = new Map<string, string[]>()
+
+    /**
+     * Регистрирует паттерн и regex, проверяя коллизии.
+     *
+     * @param pattern человекочитаемый паттерн.
+     * @param routeId id маршрута.
+     * @param regexSource скомпилированный regex.
+     * @param label уточнение для сообщения (алиас).
+     * @throws {TustenError} при коллизии.
+     */
+    const registerPattern = (pattern: string, routeId: string, regexSource: string, label?: string): void => {
+        const suffix = label ? ` (${label})` : ''
+        const existingPattern = seenPatterns.get(pattern)
+        if (existingPattern !== undefined) {
+            throw new TustenError(
+                `Duplicate URL pattern "${pattern}" for routes "${existingPattern}" and "${routeId}"${suffix}`,
+            )
+        }
+        seenPatterns.set(pattern, routeId)
+
+        const existingRegex = regexSeen.get(regexSource)
+        if (existingRegex !== undefined) {
+            throw new TustenError(
+                `Ambiguous URL regex "${regexSource}" for routes "${existingRegex}" and "${routeId}"${suffix}`,
+            )
+        }
+        regexSeen.set(regexSource, routeId)
+    }
 
     for (const route of allRoutes) {
         if (route.path && route.slug) {
@@ -226,13 +272,6 @@ export function buildRouteTree(
         const pattern = computePath(route, byId)
         paths.set(route.id, pattern)
 
-        if (seenPatterns.has(pattern)) {
-            throw new TustenError(
-                `Duplicate URL pattern "${pattern}" for routes "${seenPatterns.get(pattern)}" and "${route.id}"`,
-            )
-        }
-        seenPatterns.set(pattern, route.id)
-
         let compiledPat: { regexSource: string; paramNames: string[] }
         try {
             compiledPat = compileRoute(route, byId)
@@ -240,14 +279,8 @@ export function buildRouteTree(
             throw new TustenError(`Invalid route "${route.id}": ${(err as Error).message}`)
         }
 
-        if (seenPatterns.has(compiledPat.regexSource)) {
-            // Проверка коллизий на уровне regex (например, /blog/:slug vs /blog/:id).
-            const existing = seenPatterns.get(compiledPat.regexSource)!
-            if (existing !== route.id) {
-                // Уже видели другой маршрут с тем же regex — ошибка.
-                // (seenPatterns хранит человекочитаемый pattern, поэтому отдельная проверка)
-            }
-        }
+        canonicalParams.set(route.id, compiledPat.paramNames)
+        registerPattern(pattern, route.id, compiledPat.regexSource)
 
         compiled.push({
             id: route.id,
@@ -257,14 +290,69 @@ export function buildRouteTree(
         })
     }
 
-    // Проверка коллизий regex между разными маршрутами.
-    const regexSeen = new Map<string, string>()
-    for (const c of compiled) {
-        const existing = regexSeen.get(c.regexSource)
-        if (existing) {
-            throw new TustenError(`Ambiguous URL regex "${c.regexSource}" for routes "${existing}" and "${c.id}"`)
+    // 7.1. Алиасы компилируем после ВСЕХ канонических паттернов: канонический
+    // URL всегда должен побеждать, даже если алиас объявлен раньше.
+    for (const route of allRoutes) {
+        if (route.aliases === undefined) continue
+        if (!Array.isArray(route.aliases)) {
+            throw new TustenError(`Route "${route.id}": "aliases" must be an array of strings`)
         }
-        regexSeen.set(c.regexSource, c.id)
+
+        const canonical = canonicalParams.get(route.id) ?? []
+        for (const alias of route.aliases) {
+            if (typeof alias !== 'string' || !alias.startsWith('/')) {
+                throw new TustenError(
+                    `Route "${route.id}": alias must be an absolute path starting with "/": "${String(alias)}"`,
+                )
+            }
+
+            let compiledAlias: { regexSource: string; paramNames: string[] }
+            try {
+                compiledAlias = compilePath(alias)
+            } catch (err) {
+                throw new TustenError(`Invalid alias "${alias}" for route "${route.id}": ${(err as Error).message}`)
+            }
+
+            if (!sameParamSet(canonical, compiledAlias.paramNames)) {
+                throw new TustenError(
+                    `Route "${route.id}": alias "${alias}" params (${compiledAlias.paramNames.join(', ') || 'none'}) ` +
+                        `must match canonical params (${canonical.join(', ') || 'none'})`,
+                )
+            }
+
+            registerPattern(alias, route.id, compiledAlias.regexSource, `alias "${alias}"`)
+            compiled.push({
+                id: route.id,
+                path: alias,
+                regexSource: compiledAlias.regexSource,
+                paramNames: compiledAlias.paramNames,
+            })
+        }
+    }
+
+    // 7.2. Динамический маршрут, объявленный раньше статического и
+    // перекрывающий его (`/blog/:slug` раньше `/blog/new`), — частая ловушка.
+    // Не ошибка (менять порядок задним числом опасно), но громкий warning.
+    const warnedShadows = new Set<string>()
+    for (let i = 0; i < compiled.length; i++) {
+        const dynamic = compiled[i]
+        if (dynamic.paramNames.length === 0) continue
+
+        const dynamicRegex = new RegExp(dynamic.regexSource)
+        for (let j = i + 1; j < compiled.length; j++) {
+            const staticRoute = compiled[j]
+            if (staticRoute.paramNames.length > 0 || staticRoute.id === dynamic.id) continue
+            if (!dynamicRegex.test(staticRoute.path)) continue
+
+            const pair = `${dynamic.id} -> ${staticRoute.id}`
+            if (warnedShadows.has(pair)) continue
+            warnedShadows.add(pair)
+
+            console.warn(
+                `[tusten] route "${staticRoute.id}" (${staticRoute.path}) is shadowed by earlier ` +
+                    `dynamic route "${dynamic.id}" (${dynamic.path}). Declare the static route first.`,
+            )
+        }
     }
 
     // 8. Цепочки layout-спек по parentId.

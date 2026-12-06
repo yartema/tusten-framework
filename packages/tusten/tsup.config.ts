@@ -21,7 +21,17 @@ export default defineConfig({
     sourcemap: true,
     splitting: false,
     treeshake: true,
-    external: ['react', 'react-dom', 'fastify', 'vite', '@vitejs/plugin-react', 'jiti', 'devalue', '@fastify/static'],
+    external: [
+        'react',
+        'react-dom',
+        'fastify',
+        'vite',
+        '@vitejs/plugin-react',
+        'jiti',
+        'devalue',
+        '@fastify/static',
+        'sharp',
+    ],
     // Shebang для dist/cli.js (хотя bin/tusten.mjs — wrapper, стабильнее).
     banner: {
         js: '',

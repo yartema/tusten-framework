@@ -14,6 +14,7 @@ import { TustenError } from './core/errors'
 import { parseDictionary } from './vite/i18n'
 import { scanRpcObjects } from './server/rpc-scanner'
 import { RpcRegistry } from './server/rpc-registry'
+import { assertServerBoundary } from './utils/side-boundary'
 
 /**
  * Общая подготовка: конфиг + скан + дерево + манифест + globalRegistry
@@ -25,7 +26,11 @@ import { RpcRegistry } from './server/rpc-registry'
 async function prepare(cwd: string) {
     const config = await loadConfig(cwd)
     const clientDir = path.resolve(cwd, config.client.clientDir)
-    const scanResult = await scan(clientDir, cwd)
+    const serverDir = path.resolve(cwd, config.server.serverDir)
+    // Для проектов с side-tsconfig: сервер не должен тянуть клиентский код.
+    // tsc это больше не ловит через `rootDir` (shared/ может содержать `.ts`).
+    await assertServerBoundary({ projectDir: cwd, clientDir, serverDir })
+    const scanResult = await scan(clientDir, cwd, { globalLoaders: config.client.globalLoaders })
     const routeTree = buildRouteTree(scanResult.routeModules, scanResult.loaderModules, config)
     const manifest = buildManifest(scanResult, config, clientDir)
     __initResolver({ clientDir, projectDir: cwd })
@@ -46,7 +51,6 @@ async function prepare(cwd: string) {
     const factoryModules = await collectFactoryModules(cwd, routeTree, scanResult, clientDir)
 
     // RPC-реестр (если RPC включён).
-    const serverDir = path.resolve(cwd, config.server.serverDir)
     let rpcRegistry: RpcRegistry | null = null
     if (config.server.rpc.enabled) {
         const rpcObjects = await scanRpcObjects(serverDir, cwd)
@@ -131,9 +135,11 @@ async function inspect(): Promise<void> {
     } else {
         for (const name of rpcRegistry.listMethods()) {
             const m = rpcRegistry.getMethod(name)!
-            const desc = m.method.description ? `  // ${m.method.description}` : ''
-            const internal = m.method.internal ? ' [internal]' : ''
-            console.log(`  ${name}${internal}${desc}`)
+            const comment = m.method.comment ?? m.method.description
+            const desc = comment ? `  // ${comment}` : ''
+            const service = m.isService ? ' [service]' : ''
+            const alias = m.method.aliasName ? ` [alias: ${m.method.aliasName}]` : ''
+            console.log(`  ${name}${service}${alias}${desc}`)
         }
     }
     printI18n(config.i18n, clientDir)

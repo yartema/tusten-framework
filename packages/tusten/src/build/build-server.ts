@@ -39,7 +39,13 @@ export async function buildServer(options: BuildServerOptions): Promise<void> {
             react(),
             ...(userVite.plugins ?? []),
         ],
-        resolve: { ...(userVite.resolve ?? {}), preserveSymlinks: false },
+        resolve: {
+            ...(userVite.resolve ?? {}),
+            // Без этого Vite игнорирует `baseUrl`/`paths` из side-tsconfig:
+            // bare-импорты `User/loaders/userInfo` работали бы в tsc, но не в сборке.
+            tsconfigPaths: userVite.resolve?.tsconfigPaths ?? true,
+            preserveSymlinks: false,
+        },
         ssr: {
             ...(userVite.ssr ?? {}),
             external: ['react', 'react-dom', 'react/jsx-runtime'],

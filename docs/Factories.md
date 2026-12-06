@@ -4,8 +4,9 @@
 аргументами и какой класс слайса создать. Из фабрик складывается состояние
 страницы и глобальное состояние приложения.
 
-> Про слайсы — [`Slices.md`](Slices.md). Краткая версия — раздел «Данные» в
-> корневом `README.md`.
+> Про слайсы — [`Slices.md`](Slices.md), про `Record`/`RecordSet`/`DataSet`/
+> `Query`/`Memory`/`Service` — [`Data.md`](Data.md). Краткая версия — раздел
+> «Данные» в корневом `README.md`.
 
 ## Содержание
 
@@ -21,6 +22,7 @@
 - [Путь до модуля фабрики](#путь-до-модуля-фабрики)
 - [`loadData`: контракт](#loaddata-контракт)
 - [`Service`: изоморфный RPC](#service-изоморфный-rpc)
+- [Data-слой: `DataSet` и live-записи](#data-слой-dataset-и-live-записи)
 - [SSR, SPA и гидратация](#ssr-spa-и-гидратация)
 - [Рецепты](#рецепты)
 - [Частые ошибки](#частые-ошибки)
@@ -43,8 +45,9 @@
 - **Изоморфность**: один и тот же `loadData` выполняется на SSR и на клиенте.
   На сервере `Service` ходит в JSON-RPC executor напрямую, в браузере — через
   `POST /service`.
-- **SSR без повторной загрузки**: результат `loadData` и аргументы фабрики
-  уезжают в `__ROOT_STATE_STR__`, клиент восстанавливает слайсы при гидратации.
+- **SSR без повторной загрузки**: `slice.getPlain()` (wire/`_type`-маркеры) и
+  аргументы фабрики уезжают в `__ROOT_STATE_STR__`; клиент восстанавливает
+  live-state через `hydrateFromState`, не вызывая `_initState` повторно.
 
 ## Быстрый старт
 
@@ -266,7 +269,26 @@ export const BlogPostLoader: FactoryImplementation<Post> = {
 ## Глобальные фабрики
 
 Файл должен называться `*.loader.ts` (или `*.loader.js`) и лежать в любом месте
-`clientDir`. Экспорт по умолчанию — `defineGlobalLoader`.
+`clientDir` — сканнер находит его рекурсивно, `router.ts` рядом не нужен.
+Экспорт по умолчанию — `defineGlobalLoader`.
+
+Если автоматический поиск не подходит (нужен явный список), в конфиге можно
+включить строгий режим — тогда грузятся только перечисленные файлы, а скан
+выключен:
+
+```ts
+// tusten.config.ts
+export default defineConfig({
+    client: {
+        globalLoaders: ['Page/Page', 'User/User'],
+    },
+})
+```
+
+Спеки задаются как `configLoader` маршрута — от `clientDir`, без расширения:
+`Page/Page` находит и `Page/Page.ts`, и `Page/Page.loader.ts`.
+
+По умолчанию `client.globalLoaders: 'auto'` — рекурсивный скан `clientDir`.
 
 ```ts
 // client/User.loader.ts
@@ -415,16 +437,24 @@ export const FeedLoader: FactoryImplementation<FeedState> = {
 ## `loadData`: контракт
 
 - Возвращает данные для слайса. Они попадут в `_initState(result, config)`.
-- Результат должен переживать `devalue` (см.
-  [`Slices.md`](Slices.md#ssr-гидратация-и-сериализация)): plain-объекты,
-  массивы, `Map`, `Set`, `Date`, `BigInt`, `undefined`, `NaN`, `Infinity`,
-  циклические ссылки. **Функции и экземпляры классов — нельзя.**
+- Можно вернуть `DataSet`, live-`Record`/`RecordSet`, `Query`, `Service`,
+  `Memory`, зарегистрированную функцию или обычные plain-данные. `_initState`
+  обязан положить в state **live**-значения (`DataSet` — транспорт, а не
+  state).
+- В state не должно попадать сырого wire (`{ _type: 'record', d, s }`) —
+  `hydrate` бросит `TustenError` с подсказкой вернуть live-сущность.
+- `slice.getPlain()` сериализуется `devalue`: plain-объекты, массивы, `Map`,
+  `Set`, `Date`, `BigInt`, `undefined`, `NaN`, `Infinity`, циклические ссылки.
+  Функции — только через `defineFunction`; незарегистрированная функция при
+  сериализации бросает `TustenError`.
 - Не кладите в state секреты: на SSR всё состояние уезжает в HTML.
 - Ошибка (`throw` / reject) означает ошибку загрузки страницы:
     - SSR — 500/страница ошибки (в dev — оверлей);
     - SPA-навигация — `components.error` и dev-оверлей;
     - `router.reload()` — текущая страница остаётся, Promise реджектится.
 - Аргументы и `ctx` — только для чтения; не мутируйте их.
+
+Подробно о data-слое — [`Data.md`](Data.md).
 
 ## `Service`: изоморфный RPC
 
@@ -455,6 +485,46 @@ Service.invalidateAll() // весь клиентский кэш
 - `router.reload()` по умолчанию вызывает `Service.invalidateAll()`; с
   `{ cache: true }` кэш сохраняется.
 - `<Link prefetch>` и `nav.prefetch()` прогревают и кэш `Service`, и чанки.
+- Ошибки проверяйте по коду: `err instanceof RpcError && err.is(-32001)`.
+
+`Service` также умеет работать с data-слоем (см. [`Data.md`](Data.md)):
+
+```ts
+const users = new Service<UserData>({
+    endpoint: 'Users',
+    record: User,
+    keyProperty: 'id',
+    binding: { query: 'List' },
+})
+
+const data = await users.query(new Query().limit(10)) // DataSet
+data.getAll().getItems()
+
+const user = await users.read(1) // live Record
+user.set('name', 'Jane')
+await users.update(user) // обновляет и вызывает acceptChanges()
+```
+
+## Data-слой: `DataSet` и live-записи
+
+`Memory` и `Service` реализуют общий `DataSource` и возвращают `DataSet`:
+
+```ts
+import { DataSet, ListSlice, Query, type FactoryImplementation } from '@tusten/core'
+
+export class UserListSlice extends ListSlice<UserData> {}
+
+export const UserListLoader: FactoryImplementation<UserData[]> = {
+    async loadData() {
+        return users.query(new Query().limit(10))
+    },
+    slice: UserListSlice,
+}
+```
+
+`ListSlice` берёт `result.getAll()`, `ItemSlice` — `result.getRow()`. `DataSet`
+в state не попадает. Подробно — [`Data.md`](Data.md), про слайсы —
+[`Slices.md`](Slices.md#list-slice-и-item-slice).
 
 ## SSR, SPA и гидратация
 
@@ -464,7 +534,8 @@ Service.invalidateAll() // весь клиентский кэш
 runGlobalPrefetch(dependencies)
 → server middleware
 → runPagePrefetch(getConfig → loadData)
-→ serializeState (state + config)
+→ slice.hydrate(loadResult, config)  // _initState → live
+→ serializeState(slice.getPlain(), config, version: 2)
 → renderToPipeableStream
 ```
 
@@ -482,13 +553,16 @@ client middleware
 
 ```text
 devalueParse(__ROOT_STATE_STR__)
-→ hydrateSlicesFromState (hydrate(state, config))
+→ проверить version === 2 (version: 1 отклоняется)
+→ hydrateFromState(slice.getPlain(), config)  // без _initState
 → hydrateRoot
 ```
 
-На гидратации `loadData` **не выполняется повторно** — состояние берётся из
-HTML. Поэтому `_initState` обязан быть детерминированным и не зависеть от
-`Date.now()` / `Math.random()` / `window`.
+На гидратации `loadData` и `_initState` **не выполняются повторно** —
+состояние берётся из HTML (`slice.getPlain()`). Поэтому state должен быть
+детерминированным и не зависеть от `Date.now()` / `Math.random()` / `window`.
+Функции восстанавливаются из реестра `defineFunction`, а `Record`/`RecordSet` —
+из wire/`_type`-маркеров.
 
 ## Рецепты
 
@@ -567,6 +641,7 @@ SSR и клиент увидят одно и то же, а `reload()` перес
 - [ ] `loadData` возвращает сериализуемые данные (без функций и классов).
 - [ ] `dataFactoryName` не зависит от `router.params` / `router.query`.
 - [ ] Глобальные фабрики перечислены в `dependencies` нужных маршрутов.
+- [ ] При `client.globalLoaders: [...]` в списке нет лишних/забытых `*.loader.ts`; по умолчанию используется `'auto'`.
 - [ ] `getConfig` не имеет побочных эффектов и переживает пустой `router`.
 - [ ] В state нет секретов и лишних тяжёлых данных: он уезжает в HTML.
 - [ ] Ошибки `loadData` осмысленны: пользователь увидит страницу ошибки, а не пустоту.

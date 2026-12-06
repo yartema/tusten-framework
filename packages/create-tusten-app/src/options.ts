@@ -16,6 +16,8 @@ export interface CliOptions {
     tailwind?: boolean
     eslint?: boolean
     prettier?: boolean
+    /** Инструкции для ИИ-агентов (`AGENTS.md`). */
+    agents?: boolean
     packageManager?: PackageManager
     install?: boolean
     git?: boolean
@@ -36,6 +38,8 @@ export interface ScaffoldOptions {
     tailwind: boolean
     eslint: boolean
     prettier: boolean
+    /** Сгенерировать `AGENTS.md` (+ `CLAUDE.md`) с инструкциями для агентов. */
+    agents: boolean
     packageManager: PackageManager
     install: boolean
     git: boolean
@@ -49,6 +53,7 @@ export const DEFAULT_OPTIONS = {
     tailwind: true,
     eslint: true,
     prettier: true,
+    agents: true,
     packageManager: 'pnpm' as PackageManager,
     install: true,
     git: false,
@@ -118,6 +123,12 @@ export function parseArgs(argv: string[]): CliOptions {
                 break
             case '--no-prettier':
                 options.prettier = false
+                break
+            case '--agents':
+                options.agents = true
+                break
+            case '--no-agents':
+                options.agents = false
                 break
             case '--install':
                 options.install = true
@@ -224,6 +235,7 @@ export async function resolveOptions(
         if (parsed.tailwind === undefined) missing.push('--tailwind/--no-tailwind')
         if (parsed.eslint === undefined) missing.push('--eslint/--no-eslint')
         if (parsed.prettier === undefined) missing.push('--prettier/--no-prettier')
+        if (parsed.agents === undefined) missing.push('--agents/--no-agents')
         if (parsed.packageManager === undefined) missing.push('--pm')
         if (parsed.install === undefined) missing.push('--install/--no-install')
         if (parsed.git === undefined) missing.push('--git/--no-git')
@@ -241,6 +253,15 @@ export async function resolveOptions(
     const prettier = parsed.yes
         ? (parsed.prettier ?? DEFAULT_OPTIONS.prettier)
         : await askBool(parsed.prettier, interactive, prompter, 'Добавить Prettier?', DEFAULT_OPTIONS.prettier)
+    const agents = parsed.yes
+        ? (parsed.agents ?? DEFAULT_OPTIONS.agents)
+        : await askBool(
+              parsed.agents,
+              interactive,
+              prompter,
+              'Добавить инструкции для ИИ-агентов (AGENTS.md)?',
+              DEFAULT_OPTIONS.agents,
+          )
 
     const packageManager =
         parsed.packageManager ??
@@ -265,6 +286,7 @@ export async function resolveOptions(
         tailwind,
         eslint,
         prettier,
+        agents,
         packageManager,
         install,
         git,
@@ -329,6 +351,7 @@ export const HELP_TEXT = `create-tusten-app — скаффолдер прило�
   --tailwind / --no-tailwind     Tailwind CSS (по умолчанию да)
   --eslint / --no-eslint         ESLint (по умолчанию да)
   --prettier / --no-prettier     Prettier (по умолчанию да)
+  --agents / --no-agents         AGENTS.md для ИИ-агентов (по умолчанию да)
   --pm <pnpm|npm|yarn|bun>       пакетный менеджер (по умолчанию pnpm)
   --install / --no-install       установить зависимости (по умолчанию да)
   --git / --no-git               git init + первый коммит (по умолчанию нет)

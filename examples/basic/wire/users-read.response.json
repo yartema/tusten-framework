@@ -1,0 +1,15 @@
+{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+        "_type": "record",
+        "d": [1, "user1"],
+        "s": [
+            { "n": "id", "t": "Число целое" },
+            { "n": "name", "t": "Строка" }
+        ],
+        "f": 0,
+        "n": false,
+        "del": false
+    }
+}

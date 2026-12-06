@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createJitiForFile } from '../utils/project-jiti'
 import { fileExists } from '../utils/fs'
 import { TustenError } from '../core/errors'
 import type { MiddlewareDef } from '../types'
@@ -42,11 +42,11 @@ export async function loadMiddleware(
         throw new TustenError(`Middleware "${def.id}" not found: ${def.handler} (resolved from ${base})`)
     }
 
-    const jiti = createProjectJiti(projectDir, { jsx: true })
+    const jiti = createJitiForFile(projectDir, abs, { jsx: true })
     const mod = (await jiti.import(abs)) as Record<string, unknown>
 
     // Приоритет: named export (если задан) → named по side (для both) → default.
-    let fn: unknown = undefined
+    let fn: unknown
     if (exportName) {
         fn = mod[exportName]
     } else if (def.side === 'both' && typeof mod[side] === 'function') {

@@ -1,57 +1,33 @@
-import { Slice, Service } from '@tusten/core'
-import type { FactoryImplementation } from '@tusten/core'
-
-/** Пользователь. */
-export interface User {
-    id: number
-    name: string
-}
-
-/** Состояние слайса. */
-export interface UserListState {
-    users: User[]
-    total: number
-    /** Значение `limit` из `dataFactoryArguments` (демо второго аргумента `_initState`). */
-    limit: number
-    reload: () => void
-}
+import { ListSlice, Query, Service } from '@tusten/core'
+import type { FactoryImplementation, RecordSet } from '@tusten/core'
+import { User } from 'User/Record/User'
+import { DEFAULT_USERS_LIMIT } from 'shared/users'
+import type { User as UserData } from 'shared/users'
 
 /** Сервис для Users.List. */
-export const usersService = new Service({ endpoint: 'Users', binding: { query: 'List' }, cache: 30000 })
+export const usersService = new Service<UserData>({
+    endpoint: 'Users',
+    binding: { query: 'List' },
+    record: User,
+    keyProperty: 'id',
+    cache: 30_000,
+})
 
 /**
- * Enriched-слайс: `reload` создаётся заново на сервере и клиенте.
+ * Page-слайс списка пользователей.
+ *
+ * `ListSlice` берёт из `DataSet` live-`RecordSet`; `useRecordSet` ререндерит
+ * компонент на мутации записей.
  */
-export class UserListSlice extends Slice<UserListState> {
-    /**
-     * @param result результат `loadData` (`{ users }`).
-     * @param config `dataFactoryArguments` фабрики (`{ limit }`).
-     * @returns обогащённое состояние.
-     */
-    protected override _initState(result: unknown, config?: unknown): UserListState {
-        const { users } = result as { users: User[] }
-        // `config` сериализуется в __ROOT_STATE_STR__, поэтому при гидратации
-        // на клиенте значение будет тем же, что и на сервере.
-        const { limit = 10 } = (config ?? {}) as { limit?: number }
-        return {
-            users,
-            total: users.length,
-            limit,
-            reload: () => {
-                console.log('[UserList] reload (noop in example)')
-            },
-        }
-    }
-}
+export class UserListSlice extends ListSlice<UserData> {}
 
 /**
  * Фабрика: `loadData` идёт в JSON-RPC `Users.List` через `Service`.
  */
-export const UserListLoader: FactoryImplementation<UserListState> = {
+export const UserListLoader: FactoryImplementation<RecordSet<UserData>> = {
     async loadData(args) {
-        const limit = (args.limit as number | undefined) ?? 10
-        const users = await usersService.query<{ limit: number }, User[]>({ limit })
-        return { users }
+        const limit = (args.limit as number | undefined) ?? DEFAULT_USERS_LIMIT
+        return usersService.query(new Query().limit(limit))
     },
     slice: UserListSlice,
 }

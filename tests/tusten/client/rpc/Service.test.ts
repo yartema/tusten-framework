@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Service } from '../../../../packages/tusten/src/client/rpc/Service'
+import { Query, Record as EntityRecord } from '../../../../packages/tusten/src/entity'
 import { RpcError } from '../../../../packages/tusten/src/core/errors'
 
 /**
@@ -112,6 +113,8 @@ describe('Service', () => {
         const err = (await svc.call('Nope').catch((e) => e)) as RpcError
         expect(err).toBeInstanceOf(RpcError)
         expect(err.code).toBe(-32601)
+        expect(err.is(-32601)).toBe(true)
+        expect(err.is(-32001)).toBe(false)
         expect(err.message).toContain('Method not found')
     })
 
@@ -131,27 +134,35 @@ describe('Service', () => {
     })
 
     it('read → Read', async () => {
-        fetchMock.mockImplementation(async () => rpcOk({}))
-        await new Service({ endpoint: 'Users' }).read({ id: 1 })
+        fetchMock.mockImplementation(async () => rpcOk({ item: { id: 1 } }))
+        await new Service({ endpoint: 'Users' }).read(1)
         expect(JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string).method).toBe('Users.Read')
     })
 
     it('create → Create', async () => {
-        fetchMock.mockImplementation(async () => rpcOk({}))
+        fetchMock.mockImplementation(async () => rpcOk({ item: { id: 1 } }))
         await new Service({ endpoint: 'Users' }).create({ name: 'x' })
         expect(JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string).method).toBe('Users.Create')
     })
 
     it('update → Update', async () => {
         fetchMock.mockImplementation(async () => rpcOk({}))
-        await new Service({ endpoint: 'Users' }).update({ id: 1 })
+        await new Service<{ id: number }>({ endpoint: 'Users' }).update(new EntityRecord({ rawData: { id: 1 } }))
         expect(JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string).method).toBe('Users.Update')
     })
 
     it('destroy → Delete', async () => {
         fetchMock.mockImplementation(async () => rpcOk({}))
-        await new Service({ endpoint: 'Users' }).destroy({ id: 1 })
+        await new Service({ endpoint: 'Users' }).destroy(1)
         expect(JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string).method).toBe('Users.Delete')
+    })
+
+    it('move → Move', async () => {
+        fetchMock.mockImplementation(async () => rpcOk(null))
+        await new Service({ endpoint: 'Users' }).move(1, 2, { position: 'before' })
+        const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+        expect(body.method).toBe('Users.Move')
+        expect(body.params).toEqual({ ObjectId: 1, DestinationId: 2, Order: 'before' })
     })
 
     it('binding переопределяет метод', async () => {
@@ -166,24 +177,24 @@ describe('Service', () => {
     it('cache: N — второй вызов из кэша', async () => {
         fetchMock.mockImplementation(async () => rpcOk([{ id: 1 }]))
         const svc = new Service({ endpoint: 'Users', cache: 30_000 })
-        await svc.query({ limit: 5 })
-        await svc.query({ limit: 5 })
+        await svc.query(new Query().limit(5))
+        await svc.query(new Query().limit(5))
         expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
     it('cache: N — разные params → разный кэш', async () => {
         fetchMock.mockImplementation(async () => rpcOk([]))
         const svc = new Service({ endpoint: 'Users', cache: 30_000 })
-        await svc.query({ limit: 5 })
-        await svc.query({ limit: 10 })
+        await svc.query(new Query().limit(5))
+        await svc.query(new Query().limit(10))
         expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
     it('cache: false — всегда fetch', async () => {
         fetchMock.mockImplementation(async () => rpcOk([]))
         const svc = new Service({ endpoint: 'Users', cache: 30_000 })
-        await svc.query({ limit: 5 }, { cache: false })
-        await svc.query({ limit: 5 }, { cache: false })
+        await svc.query(new Query().limit(5), { cache: false })
+        await svc.query(new Query().limit(5), { cache: false })
         expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
@@ -224,24 +235,24 @@ describe('Service', () => {
     })
 
     it('invalidate(method)', async () => {
-        fetchMock.mockImplementation(async () => rpcOk([]))
+        fetchMock.mockImplementation(async () => rpcOk({ item: { id: 1 } }))
         const svc = new Service({ endpoint: 'Users', cache: 30_000 })
         await svc.query()
-        await svc.read({ id: 1 })
+        await svc.read(1)
         svc.invalidate('List')
         await svc.query()
-        await svc.read({ id: 1 })
+        await svc.read(1)
         expect(fetchMock).toHaveBeenCalledTimes(3)
     })
 
     it('invalidate(method, params)', async () => {
         fetchMock.mockImplementation(async () => rpcOk([]))
         const svc = new Service({ endpoint: 'Users', cache: 30_000 })
-        await svc.query({ limit: 5 })
-        await svc.query({ limit: 10 })
-        svc.invalidate('List', { limit: 5 })
-        await svc.query({ limit: 5 })
-        await svc.query({ limit: 10 })
+        await svc.query(new Query().limit(5))
+        await svc.query(new Query().limit(10))
+        svc.invalidate('List', new Query().limit(5).toListParams())
+        await svc.query(new Query().limit(5))
+        await svc.query(new Query().limit(10))
         expect(fetchMock).toHaveBeenCalledTimes(3)
     })
 

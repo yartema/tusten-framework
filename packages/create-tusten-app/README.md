@@ -23,6 +23,7 @@ npx create-tusten-app .
 | Tailwind CSS                            | да           |
 | ESLint                                  | да           |
 | Prettier                                | да           |
+| Инструкции для ИИ-агентов (`AGENTS.md`) | да           |
 | Пакетный менеджер                       | pnpm         |
 | Установить зависимости                  | да           |
 | `git init` + первый коммит              | нет          |
@@ -32,6 +33,7 @@ npx create-tusten-app .
 - SSR/SPA на Vite + Fastify, файловый роутинг и layout;
 - **JSON-RPC включён по умолчанию**: объект `App` в `server/app/App.meta.ts`, клиентский вызов через `Service` в `client/Page/Factories/appInfo.ts`. Данные загружаются до рендера (SSR prefetch), на сервере вызов идёт напрямую в handler, в браузере — `POST /service`;
 - `public/` — статика с корня сайта, сжатие ответов (brotli/gzip) включено;
+- `AGENTS.md` — инструкции для ИИ-агентов: API фреймворка, инварианты, рабочие процессы, частые ошибки; `CLAUDE.md` — короткая точка входа со ссылкой на него;
 - Tailwind / ESLint / Prettier — опционально (по умолчанию да).
 
 ## Флаги
@@ -40,6 +42,7 @@ npx create-tusten-app .
 --tailwind / --no-tailwind
 --eslint / --no-eslint
 --prettier / --no-prettier
+--agents / --no-agents
 --pm <pnpm|npm|yarn|bun>
 --install / --no-install
 --git / --no-git
@@ -75,6 +78,7 @@ node packages/create-tusten-app/bin/create-tusten-app.mjs --help
 Шаблоны лежат в `templates/basic`:
 
 - `base` — обязательные файлы;
+- `agents` — `AGENTS.md` и `CLAUDE.md` (шаблон инструкций для ИИ-агентов);
 - `tailwind` — оверлей поверх base;
 - `eslint` / `eslint-prettier` — конфиг линтера;
 - Prettier-конфиги генерируются в коде (`src/plan.ts`), потому что зависят от комбинации ответов.

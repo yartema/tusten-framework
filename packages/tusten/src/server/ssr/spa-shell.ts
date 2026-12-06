@@ -1,5 +1,6 @@
-import type { PageMeta, ResolvedRootElement } from '../../types'
+import type { PageMeta, ResolvedDocumentConfig, ResolvedRootElement } from '../../types'
 import { buildHead, type DocumentTail } from './html'
+import { SPA_NOSCRIPT_HTML } from './spa-placeholder'
 
 /** Опции SPA-шелла. */
 export interface SpaShellOptions {
@@ -13,10 +14,16 @@ export interface SpaShellOptions {
     locale?: string
     /** Контейнер приложения. */
     rootElement: ResolvedRootElement
+    /** Статичные атрибуты `<html>` и `<body>`. */
+    document?: ResolvedDocumentConfig
     /** Фабрика хвоста документа. */
     documentTail: DocumentTail
     /** Boot-скрипт `window.__ROOT_I18N__` (пустая строка, если i18n выключен). */
     i18nBoot: string
+    /** HTML заглушки внутри контейнера; `undefined` — пустой контейнер. */
+    placeholderHtml?: string
+    /** Дополнительная разметка `<head>` (стили заглушки). */
+    headHtml?: string
 }
 
 /**
@@ -34,6 +41,10 @@ export function renderSpaShell(options: SpaShellOptions): string {
         viteClientScript: options.viteClientScript,
         locale: options.locale,
         rootElement: options.rootElement,
+        document: options.document,
+        headHtml: options.headHtml,
     })
-    return head + options.documentTail(false, '', options.i18nBoot)
+    return (
+        head + (options.placeholderHtml ?? '') + SPA_NOSCRIPT_HTML + options.documentTail(false, '', options.i18nBoot)
+    )
 }

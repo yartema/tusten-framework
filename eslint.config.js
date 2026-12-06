@@ -1,4 +1,4 @@
-// Плоский конфиг ESLint 9 для монорепо nixo.
+// Плоский конфиг ESLint 10 для монорепо nixo.
 // Покрывает: JS-recommended, TS-recommended, JSDoc-правила (warn).
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
@@ -40,10 +40,13 @@ export default tseslint.config(
             // Типы и так в TS — не требуем JSDoc-типизации.
             'jsdoc/require-param-type': 'off',
             'jsdoc/require-returns-type': 'off',
+            'jsdoc/require-throws-type': 'off',
 
             // Стилистическое — не гоняемся за пустыми строками и порядком тегов.
             'jsdoc/tag-lines': 'off',
             'jsdoc/check-param-names': ['warn', { checkDestructured: false }],
+            // В комментариях встречаются директивы вида `// @vitest-environment jsdom`.
+            'jsdoc/escape-inline-tags': 'off',
         },
     },
     {

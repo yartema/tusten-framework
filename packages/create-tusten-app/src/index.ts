@@ -6,7 +6,7 @@
  * эффектов.
  */
 export { main } from './cli'
-export { devCommand, installCommand } from './commands'
+export { devCommand, installCommand, scriptCommand } from './commands'
 export { toPackageName } from './name'
 export {
     CliError,

@@ -1,6 +1,6 @@
 import type { JSX } from 'react'
 import { useStrictSlice, Link } from '@tusten/core/client'
-import type { UserInfoSlice } from '../User/loaders/userInfo'
+import type { UserInfoSlice } from 'User/loaders/userInfo'
 
 /**
  * Админ-панель. Демонстрация вложенного layout (Main → Admin → View).

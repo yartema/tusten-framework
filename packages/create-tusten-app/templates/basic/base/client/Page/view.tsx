@@ -1,6 +1,6 @@
 import type { JSX } from 'react'
 import { useNavigation, useSlice } from '@tusten/core/client'
-import type { AppInfoSlice } from './Factories/appInfo'
+import type { AppInfoSlice } from 'Page/Factories/appInfo'
 
 /**
  * Главная страница.

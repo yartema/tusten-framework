@@ -1,4 +1,6 @@
 import { TustenError } from './errors'
+import { serializeValue } from '../entity/codec'
+import { isSlice } from '../entity/guards'
 import type { AbstractSlice } from '../client/slices/AbstractSlice'
 import type { FactoryImplementation, FactoryMap, TustenRoute, TustenRouter } from '../types'
 
@@ -8,6 +10,16 @@ export interface PrefetchRegistry {
     setGlobal(key: string, slice: unknown): void
     get(key: string): unknown
 }
+
+/**
+ * Глобальные имена, у которых реально был класс слайса.
+ *
+ * `runGlobalPrefetch` возвращает `Map` с данными всех загрузчиков (включая
+ * slice-less зависимости), а в `__ROOT_STATE_STR__` должны попасть только
+ * реальные слайсы. `WeakMap` хранит эту информацию, не меняя публичный
+ * контракт `Map`.
+ */
+const globalSliceNames = new WeakMap<Map<string, unknown>, Set<string>>()
 
 /** Контекст prefetch (изоморфный). */
 export interface PrefetchContext {
@@ -21,12 +33,13 @@ export interface PrefetchContext {
 /** Информация о слайсе для сериализации. */
 export interface PrefetchSliceInfo {
     dataFactoryName: string
+    /** `slice.getPlain()`: wire/`_type`-маркеры (не результат `loadData`). */
     state: unknown
     /**
      * `dataFactoryArguments` фабрики (аргументы `getConfig`).
      *
-     * Уходит в `__ROOT_STATE_STR__`, чтобы `_initState(result, config)` получил
-     * одно и то же на сервере и при клиентской гидратации.
+     * Уходит в `__ROOT_STATE_STR__`; `_initState` на клиенте не вызывается,
+     * конфиг доступен кастомному `hydrateFromState`.
      */
     config?: Record<string, unknown>
     scope: 'page' | 'global'
@@ -110,16 +123,17 @@ export async function runGlobalPrefetch(
         const pending = (async () => {
             const [implRaw] = await Promise.all([loadModule(def.dataFactoryName), ...depNames.map(load)])
             const impl = implRaw as Partial<FactoryImplementation>
-            if (!impl || typeof impl.loadData !== 'function' || typeof impl.slice !== 'function') {
-                throw new TustenError(`Invalid global loader "${name}": expected loadData + slice class`)
+            if (!impl || typeof impl.loadData !== 'function') {
+                throw new TustenError(`Invalid global loader "${name}": expected loadData`)
             }
+
+            const deps: Record<string, unknown> = {}
+            for (const dep of depNames) deps[dep] = states.get(dep)
 
             const args: Record<string, unknown> = { ...(def.dataFactoryArguments ?? {}) }
             if (typeof impl.getDataFactoryArguments === 'function') {
-                Object.assign(args, await impl.getDataFactoryArguments())
+                Object.assign(args, await impl.getDataFactoryArguments(args, deps))
             }
-            const deps: Record<string, unknown> = {}
-            for (const dep of depNames) deps[dep] = states.get(dep)
 
             states.set(name, await impl.loadData(args, deps, { router }))
             return impl
@@ -130,28 +144,35 @@ export async function runGlobalPrefetch(
 
     const impls = await Promise.all(sorted.map(load))
 
+    const loadedSlices = new Set<string>()
+
     // Коммит в топологическом порядке: порядок `slices`/`registry` детерминирован.
     sorted.forEach((name, i) => {
         const def = globalRegistry[name]!
         const impl = impls[i]
         const data = states.get(name)
 
-        // `_initState(result, config)` должен видеть те же аргументы, что
-        // `loadData`: конфиг едет в `__ROOT_STATE_STR__` и на клиент.
-        const config = def.dataFactoryArguments ?? {}
-        slices.set(name, {
-            dataFactoryName: def.dataFactoryName,
-            state: data,
-            config,
-            scope: 'global',
-        })
+        // Слайс необязателен: без него `loadData` — чистая зависимость,
+        // которая нужна другим фабрикам, но в `__ROOT_STATE_STR__` не едет.
+        if (!impl.slice) return
 
+        loadedSlices.add(name)
         const SliceClass = impl.slice as new () => AbstractSlice<unknown>
         const slice = new SliceClass()
-        slice.hydrate(data, config)
+        slice.hydrate(data, def.dataFactoryArguments ?? {})
         registry.setGlobal(name, slice)
+
+        // `_initState(result, config)` должен видеть те же аргументы, что
+        // `loadData`: конфиг едет в `__ROOT_STATE_STR__` и на клиент.
+        slices.set(name, {
+            dataFactoryName: def.dataFactoryName,
+            state: slice.getPlain(),
+            config: def.dataFactoryArguments ?? {},
+            scope: 'global',
+        })
     })
 
+    globalSliceNames.set(states, loadedSlices)
     return states
 }
 
@@ -174,7 +195,7 @@ export async function runPagePrefetch(
     // Без `prefetchConfig` у страницы нет собственных фабрик: в state едут
     // только глобальные слайсы, шаблон рендерится на `templateProps`.
     if (!prefetchCfg) {
-        collectGlobalSlices(slices, globalStates, globalRegistry)
+        collectGlobalSlices(slices, globalStates, globalRegistry, registry)
         return { states, slices }
     }
 
@@ -245,16 +266,17 @@ export async function runPagePrefetch(
             // Модуль фабрики грузим параллельно с ожиданием зависимостей.
             const [implRaw] = await Promise.all([loadModule(def.dataFactoryName), ...depNames.map(load)])
             const impl = implRaw as Partial<FactoryImplementation>
-            if (!impl || typeof impl.loadData !== 'function' || typeof impl.slice !== 'function') {
-                throw new TustenError(`Invalid factory "${name}": expected loadData + slice`)
+            if (!impl || typeof impl.loadData !== 'function') {
+                throw new TustenError(`Invalid factory "${name}": expected loadData`)
             }
+
+            const deps: Record<string, unknown> = {}
+            for (const dep of depNames) deps[dep] = states.get(dep)
 
             const args: Record<string, unknown> = { ...(def.dataFactoryArguments ?? {}) }
             if (typeof impl.getDataFactoryArguments === 'function') {
-                Object.assign(args, await impl.getDataFactoryArguments())
+                Object.assign(args, await impl.getDataFactoryArguments(args, deps))
             }
-            const deps: Record<string, unknown> = {}
-            for (const dep of depNames) deps[dep] = states.get(dep)
 
             states.set(name, await impl.loadData(args, deps, { router }))
             return impl
@@ -272,23 +294,27 @@ export async function runPagePrefetch(
         const impl = impls[i]
         if (!def || !impl) return
 
+        // Слайс необязателен: данные уходят зависимостям через `states`,
+        // но не в `__ROOT_STATE_STR__`.
+        if (!impl.slice) return
+
         const data = states.get(name)
-        const config = def.dataFactoryArguments ?? {}
+        const SliceClass = impl.slice as new () => AbstractSlice<unknown>
+        const slice = new SliceClass()
+        slice.hydrate(data, def.dataFactoryArguments ?? {})
+
         slices.set(name, {
             dataFactoryName: def.dataFactoryName,
-            state: data,
-            config,
+            state: slice.getPlain(),
+            config: def.dataFactoryArguments ?? {},
             scope: 'page',
         })
 
-        const SliceClass = impl.slice as new () => AbstractSlice<unknown>
-        const slice = new SliceClass()
-        slice.hydrate(data, config)
         registry.setPage(name, slice)
     })
 
     // В `slices` (для `__ROOT_STATE_STR__`) добавим и global — чтобы клиент восстановил.
-    collectGlobalSlices(slices, globalStates, globalRegistry)
+    collectGlobalSlices(slices, globalStates, globalRegistry, registry)
 
     return { states, slices }
 }
@@ -299,22 +325,32 @@ export async function runPagePrefetch(
  * @param slices карта слайсов (мутируется).
  * @param globalStates состояния глобальных загрузчиков.
  * @param globalRegistry реестр глобальных фабрик.
+ * @param registry реестр live-слайсов (для `getPlain()`).
  */
 function collectGlobalSlices(
     slices: Map<string, PrefetchSliceInfo>,
     globalStates: Map<string, unknown>,
     globalRegistry: FactoryMap,
+    registry: PrefetchRegistry,
 ): void {
+    const allowed = globalSliceNames.get(globalStates)
+
     for (const [name, data] of globalStates) {
         const def = globalRegistry[name]
-        if (def) {
-            slices.set(name, {
-                dataFactoryName: def.dataFactoryName,
-                state: data,
-                config: def.dataFactoryArguments ?? {},
-                scope: 'global',
-            })
-        }
+        if (!def) continue
+        // У slice-less глобального загрузчика нет state слайса: его данные
+        // нужны только зависимостям и в `__ROOT_STATE_STR__` не едут.
+        if (allowed && !allowed.has(name)) continue
+
+        const live = registry.get(name)
+        const state = isSlice(live) ? (live as { getPlain(): unknown }).getPlain() : serializeValue(data)
+
+        slices.set(name, {
+            dataFactoryName: def.dataFactoryName,
+            state,
+            config: def.dataFactoryArguments ?? {},
+            scope: 'global',
+        })
     }
 }
 

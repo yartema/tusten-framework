@@ -1,5 +1,5 @@
 import type { JSX } from 'react'
-import './Button.css'
+import 'components/Button.css'
 
 /** Пропсы. */
 interface ButtonProps {

@@ -26,8 +26,12 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: null, container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: null },
         },
         server: {
@@ -36,7 +40,7 @@ function makeConfig(overrides: ConfigOverrides = {}): ResolvedTustenConfig {
             host: '0.0.0.0',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],
@@ -161,7 +165,7 @@ describe('POST /service — интеграция (fastify.inject)', () => {
     it('extendContext вызывается, результат мержится в ctx', async () => {
         const extendContext = vi.fn(async () => ({ user: { id: 42 } }))
         const config = makeConfig({
-            server: { rpc: { enabled: true, url: '/service', describe: true, extendContext } },
+            server: { rpc: { enabled: true, url: '/service', extendContext } },
         })
         const app = makeApp({ Who: { handler: async (_p, ctx) => ({ user: ctx.user }) } }, config)
         const res = await app.inject({
@@ -178,7 +182,7 @@ describe('POST /service — интеграция (fastify.inject)', () => {
             throw new Error('boom')
         })
         const config = makeConfig({
-            server: { rpc: { enabled: true, url: '/service', describe: true, extendContext } },
+            server: { rpc: { enabled: true, url: '/service', extendContext } },
         })
         const app = makeApp({ Who: { handler: async (_p, ctx) => ({ user: ctx.user ?? null }) } }, config)
         const res = await app.inject({
@@ -201,7 +205,7 @@ describe('POST /service — интеграция (fastify.inject)', () => {
         expect(res.json().error.code).toBe(-32601)
     })
 
-    it('System.Describe — встроенный метод, не требует регистрации', async () => {
+    it('System.Describe не встроен: без регистрации -32601', async () => {
         const app = makeApp()
         const res = await app.inject({
             method: 'POST',
@@ -209,17 +213,38 @@ describe('POST /service — интеграция (fastify.inject)', () => {
             payload: { jsonrpc: '2.0', method: 'System.Describe', id: 1 },
         })
         expect(res.statusCode).toBe(200)
+        expect(res.json().error.code).toBe(-32601)
+    })
+
+    it('прикладной System.Describe возвращает ctx.describe()', async () => {
+        const app = Fastify({ logger: false })
+        const registry = new RpcRegistry()
+        registry.add({
+            name: 'System',
+            methods: {
+                Describe: { handler: async (_params, ctx) => ctx.describe() },
+            },
+        })
+        registry.add({ name: 'Users', methods: { Ping: { handler: async () => 'pong' } } })
+        app.post('/service', createRpcHandler({ registry, config: makeConfig() }))
+
+        const res = await app.inject({
+            method: 'POST',
+            url: '/service',
+            payload: { jsonrpc: '2.0', method: 'System.Describe', id: 1 },
+        })
+        expect(res.statusCode).toBe(200)
+
         const body = res.json() as {
-            result: { objects: Array<{ name: string }> }
+            result: { objects: Array<{ name: string; methods: Array<{ fullName: string }> }> }
         }
-        expect(body.result.objects).toBeDefined()
-        expect(body.result.objects.length).toBeGreaterThan(0)
-        expect(body.result.objects[0].name).toBe('Users')
+        expect(body.result.objects.map((object) => object.name)).toEqual(['System', 'Users'])
+        expect(body.result.objects[0].methods[0].fullName).toBe('System.Describe')
     })
 
     it('кастомный url из server.rpc.url', async () => {
         const config = makeConfig({
-            server: { rpc: { enabled: true, url: '/rpc', describe: true } },
+            server: { rpc: { enabled: true, url: '/rpc' } },
         })
         const app = makeApp({ Ping: { handler: async () => 'pong' } }, config)
         const res = await app.inject({

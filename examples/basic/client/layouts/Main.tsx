@@ -1,7 +1,7 @@
 import { JSX, ReactNode } from 'react'
 import { getNavigation } from '@tusten/core'
-import { Link, Outlet, usePathname, useSlice } from '@tusten/core/client'
-import type { UserInfoSlice } from '../User/loaders/userInfo'
+import { Link, Outlet, useActiveLink, useSlice } from '@tusten/core/client'
+import type { UserInfoSlice } from 'User/loaders/userInfo'
 
 /** Демо-slug для динамического пункта «Blog»: каталог сам URL не придумывает. */
 const BLOG_DEMO_SLUG = 'hello'
@@ -81,8 +81,8 @@ interface NavLinkProps {
  * @returns JSX-элемент.
  */
 function NavLink(props: NavLinkProps): JSX.Element {
-    const path = usePathname()
-    const isActive = path === props.href
+    // prefix: /about подсвечивается и на /about/team, если появится вложенность.
+    const isActive = useActiveLink(props.href, { match: 'prefix' })
 
     return (
         <Link

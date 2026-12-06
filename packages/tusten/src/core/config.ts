@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type {
     TustenConfig,
+    TustenGlobalLoaders,
     ResolvedTustenConfig,
     TustenCompressConfig,
     TustenCompressEncoding,
@@ -10,11 +11,19 @@ import type {
     TustenRootElementConfig,
     ResolvedRootConfig,
     ResolvedRootElement,
+    TustenDocumentConfig,
+    ResolvedDocumentConfig,
+    TustenImagesConfig,
+    ResolvedImagesConfig,
+    TustenImageOutputFormat,
+    TustenSpaShellConfig,
+    ResolvedSpaShellConfig,
 } from '../types'
 import { TustenError } from './errors'
 import { fileExists } from '../utils/fs'
 import { createProjectJiti } from '../utils/project-jiti'
 import { isValidCookieName, isValidLocale, LOCALE_COOKIE } from './locale'
+import { DEFAULT_IMAGE_FORMATS, DEFAULT_IMAGE_QUALITY, DEFAULT_IMAGE_WIDTHS } from './images'
 
 /** Дефолтный каталог статики (рядом с `client` и `server`). */
 export const DEFAULT_PUBLIC_DIR = 'public'
@@ -88,6 +97,96 @@ export function normalizeCompress(raw: false | TustenCompressConfig | undefined)
 }
 
 /**
+ * Нормализует секцию `client.images`.
+ *
+ * Отсутствие секции и `false` — оптимизация выключена (`null`). Объект
+ * включает генерацию вариантов; ширины сортируются и дедуплицируются, чтобы
+ * порядок в конфиге не влиял на `srcset`.
+ *
+ * @param raw значение `client.images`.
+ * @returns нормализованные настройки или `null`.
+ * @throws {TustenError} при некорректных ширинах, форматах или качестве.
+ */
+export function normalizeImages(raw: false | TustenImagesConfig | undefined): ResolvedImagesConfig | null {
+    if (raw === undefined || raw === false) return null
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw new TustenError('client.images must be false or an object')
+    }
+
+    const widths = raw.widths ?? [...DEFAULT_IMAGE_WIDTHS]
+    if (!Array.isArray(widths) || widths.length === 0) {
+        throw new TustenError('client.images.widths must be a non-empty array')
+    }
+    for (const width of widths) {
+        if (typeof width !== 'number' || !Number.isInteger(width) || width <= 0 || width > 10000) {
+            throw new TustenError(`client.images.widths contains an invalid width: ${String(width)}`)
+        }
+    }
+
+    const formats = raw.formats ?? [...DEFAULT_IMAGE_FORMATS]
+    if (!Array.isArray(formats) || formats.length === 0) {
+        throw new TustenError('client.images.formats must be a non-empty array')
+    }
+    for (const format of formats) {
+        if (format !== 'avif' && format !== 'webp') {
+            throw new TustenError(`client.images.formats contains an unsupported format: ${String(format)}`)
+        }
+    }
+
+    const quality = raw.quality ?? DEFAULT_IMAGE_QUALITY
+    if (typeof quality !== 'number' || !Number.isInteger(quality) || quality < 1 || quality > 100) {
+        throw new TustenError(`client.images.quality must be an integer between 1 and 100, got ${String(quality)}`)
+    }
+
+    const uniqueWidths = [...new Set(widths)].sort((a, b) => a - b)
+    const uniqueFormats = [...new Set(formats)] as TustenImageOutputFormat[]
+    return { widths: uniqueWidths, formats: uniqueFormats, quality }
+}
+
+/**
+ * Нормализует секцию `client.spaShell`.
+ *
+ * Отсутствие секции — встроенный skeleton. Строка `'skeleton'` / `'empty'`
+ * задаёт режим, объект добавляет кастомный компонент. Путь компонента
+ * валидируется как непустая строка: относительность к `clientDir` проверяет
+ * загрузчик модулей.
+ *
+ * @param raw значение `client.spaShell`.
+ * @returns нормализованный режим и спека компонента.
+ * @throws {TustenError} при неизвестном режиме или некорректной спеке.
+ */
+export function normalizeSpaShell(raw: TustenSpaShellConfig | undefined): ResolvedSpaShellConfig {
+    if (raw === undefined) return { mode: 'skeleton', component: null }
+    if (typeof raw === 'string') {
+        const value = raw.trim()
+        if (value === 'skeleton' || value === 'empty') return { mode: value, component: null }
+        if (!value) {
+            throw new TustenError('client.spaShell must be a non-empty string or an object')
+        }
+        // Любая другая строка — короткая форма `{ component }`.
+        return { mode: 'skeleton', component: value }
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        throw new TustenError('client.spaShell must be "skeleton", "empty", a component spec or an object')
+    }
+
+    const mode = raw.mode ?? 'skeleton'
+    if (mode !== 'skeleton' && mode !== 'empty') {
+        throw new TustenError(`client.spaShell.mode must be "skeleton" or "empty", got "${String(mode)}"`)
+    }
+
+    let component: string | null = null
+    if (raw.component !== undefined && raw.component !== null) {
+        if (typeof raw.component !== 'string' || raw.component.trim() === '') {
+            throw new TustenError('client.spaShell.component must be a non-empty "<file>:<export>" spec')
+        }
+        component = raw.component.trim()
+    }
+
+    return { mode, component }
+}
+
+/**
  * Нормализует имя cookie с выбранным языком.
  *
  * `undefined` / `null` — дефолт `LOCALE_COOKIE`. Строка обрезается по краям:
@@ -155,11 +254,113 @@ function normalizeClientRelativePath(value: string): string {
     return value.replace(/^\.\//, '')
 }
 
+/**
+ * Нормализует `client.globalLoaders`.
+ *
+ * `'auto'` — скан `clientDir`; массив — явный список loader-модулей. Спеки
+ * задаются как `configLoader` маршрута: от `clientDir`, без расширения
+ * (`Page/Page`, `Page/factories`) и без `<export>`. Пути приводятся к виду без
+ * `./` и с `/` (даже на Windows). Абсолютные пути и `..` запрещены — список
+ * читается от `clientDir`, как `client.css`.
+ *
+ * Пустой массив запрещён осознанно: «нет глобальных фабрик» описывается
+ * отсутствием loader-модулей, а не пустым списком, который легко принять за
+ * опечатку.
+ *
+ * @param raw значение из `tusten.config.ts`.
+ * @returns `'auto'` или нормализованный список спек.
+ * @throws {TustenError} если значение не `'auto'` и не массив валидных спек.
+ */
+function normalizeGlobalLoaders(raw: unknown): TustenGlobalLoaders {
+    if (raw === undefined || raw === null) return 'auto'
+    if (raw === 'auto') return 'auto'
+    if (!Array.isArray(raw)) {
+        throw new TustenError('client.globalLoaders must be "auto" or an array of loader module paths')
+    }
+
+    const normalized: string[] = []
+    for (const entry of raw) {
+        if (typeof entry !== 'string' || entry.trim() === '') {
+            throw new TustenError(
+                `client.globalLoaders contains invalid entry "${String(entry)}": expected a non-empty string`,
+            )
+        }
+
+        const value = normalizeClientRelativePath(entry.trim()).replace(/\\/g, '/')
+        // Список считается от `clientDir`: выход за его пределы — почти наверняка ошибка.
+        if (path.isAbsolute(value) || /^[a-zA-Z]:\//.test(value) || value.split('/').includes('..')) {
+            throw new TustenError(
+                `client.globalLoaders entry "${entry}" must be relative to clientDir and stay inside it`,
+            )
+        }
+        // Loader — это карта целиком (default-export), поэтому `<file>:<export>` здесь неуместен.
+        if (value.includes(':')) {
+            throw new TustenError(`client.globalLoaders entry "${entry}" must be a module path without ":export"`)
+        }
+
+        if (!normalized.includes(value)) normalized.push(value)
+    }
+
+    if (normalized.length === 0) {
+        throw new TustenError(
+            'client.globalLoaders must not be an empty array: use "auto" or remove the field to scan clientDir',
+        )
+    }
+    return normalized
+}
+
 /** Теги, которые нельзя использовать как контейнер приложения. */
 const FORBIDDEN_ROOT_TAGS = new Set(['html', 'head', 'body', 'script', 'style', 'title', 'meta', 'link', 'base'])
 
 /** Имя HTML-атрибута. */
 const ATTRIBUTE_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:.-]*$/
+
+/** Атрибуты контейнера, которые задаются отдельными полями. */
+const RESERVED_CONTAINER_ATTRIBUTES: ReadonlySet<string> = new Set(['id', 'data-tusten-root'])
+
+/**
+ * Нормализует статичные HTML-атрибуты из конфига.
+ *
+ * `false`/`null`/`undefined` пропускаются (удобно выключать атрибут без
+ * редактирования объекта), `on*` запрещены: это HTML, а не обработчики.
+ *
+ * @param raw сырые атрибуты.
+ * @param configPath путь в конфиге — попадает в текст ошибки.
+ * @param reserved имена, которые нельзя задавать этим путём.
+ * @returns атрибуты, отсортированные по имени для детерминированного HTML.
+ * @throws {TustenError} если атрибуты не объект, имя невалидно или значение не примитив.
+ */
+function normalizeAttributes(
+    raw: Record<string, string | number | boolean> | undefined,
+    configPath: string,
+    reserved: ReadonlySet<string> = new Set(),
+): Record<string, string | number | boolean> {
+    if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw))) {
+        throw new TustenError(`${configPath} must be an object`)
+    }
+
+    const attributes: Record<string, string | number | boolean> = {}
+    for (const [name, value] of Object.entries(raw ?? {})) {
+        if (reserved.has(name)) {
+            throw new TustenError(`${configPath}: "${name}" is reserved`)
+        }
+        if (!ATTRIBUTE_NAME_RE.test(name)) {
+            throw new TustenError(`${configPath}: invalid attribute name "${name}"`)
+        }
+        // Обработчики событий в статичном HTML — источник XSS, а не «атрибут».
+        if (/^on/i.test(name)) {
+            throw new TustenError(`${configPath}: event handler "${name}" is not allowed`)
+        }
+        if (value === undefined || value === null || value === false) continue
+        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+            throw new TustenError(`${configPath}["${name}"] must be string, number or boolean`)
+        }
+        attributes[name] = value
+    }
+
+    // Детерминированный HTML: одинаковый порядок атрибутов между запросами.
+    return Object.fromEntries(Object.entries(attributes).sort(([a], [b]) => a.localeCompare(b)))
+}
 
 /**
  * Нормализует настройки контейнера приложения.
@@ -186,29 +387,30 @@ function normalizeRootElement(raw: TustenRootElementConfig | undefined): Resolve
         throw new TustenError(`client.root.container.id contains invalid characters: "${id}"`)
     }
 
-    const attributes: Record<string, string | number | boolean> = {}
-    for (const [name, value] of Object.entries(raw?.attributes ?? {})) {
-        // `id` задаётся отдельным полем, `data-tusten-root` — служебный маркер.
-        if (name === 'id' || name === 'data-tusten-root') {
-            throw new TustenError(`client.root.container.attributes: "${name}" is reserved`)
-        }
-        if (!ATTRIBUTE_NAME_RE.test(name)) {
-            throw new TustenError(`client.root.container.attributes: invalid attribute name "${name}"`)
-        }
-        // Обработчики событий в статичном HTML — источник XSS, а не «атрибут».
-        if (/^on/i.test(name)) {
-            throw new TustenError(`client.root.container.attributes: event handler "${name}" is not allowed`)
-        }
-        if (value === undefined || value === null || value === false) continue
-        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
-            throw new TustenError(`client.root.container.attributes["${name}"] must be string, number or boolean`)
-        }
-        attributes[name] = value
+    const attributes = normalizeAttributes(
+        raw?.attributes,
+        'client.root.container.attributes',
+        RESERVED_CONTAINER_ATTRIBUTES,
+    )
+    return { tag, id, attributes }
+}
+
+/**
+ * Нормализует статичные атрибуты `<html>` и `<body>`.
+ *
+ * @param raw значение `client.document`.
+ * @returns нормализованные атрибуты (пустые объекты, если секция не задана).
+ * @throws {TustenError} при некорректных атрибутах.
+ */
+function normalizeDocument(raw: TustenDocumentConfig | undefined): ResolvedDocumentConfig {
+    if (raw !== undefined && (typeof raw !== 'object' || raw === null || Array.isArray(raw))) {
+        throw new TustenError('client.document must be an object')
     }
 
-    // Детерминированный HTML: одинаковый порядок атрибутов между запросами.
-    const sorted = Object.fromEntries(Object.entries(attributes).sort(([a], [b]) => a.localeCompare(b)))
-    return { tag, id, attributes: sorted }
+    return {
+        html: normalizeAttributes(raw?.html, 'client.document.html'),
+        body: normalizeAttributes(raw?.body, 'client.document.body'),
+    }
 }
 
 /**
@@ -297,8 +499,13 @@ export async function loadConfig(projectDir: string): Promise<ResolvedTustenConf
         publicDir: normalizePublicDir(mod.publicDir),
         client: {
             clientDir: mod.client?.clientDir ?? 'client',
+            globalLoaders: normalizeGlobalLoaders(mod.client?.globalLoaders),
             css: mod.client?.css ?? [],
             root: normalizeRoot(mod.client?.root),
+            document: normalizeDocument(mod.client?.document),
+            head: mod.client?.head,
+            images: normalizeImages(mod.client?.images),
+            spaShell: normalizeSpaShell(mod.client?.spaShell),
             components: {
                 error: mod.client?.components?.error ?? null,
                 loading: mod.client?.components?.loading ?? null,
@@ -316,13 +523,11 @@ export async function loadConfig(projectDir: string): Promise<ResolvedTustenConf
                     ? {
                           enabled: false,
                           url: '/service',
-                          describe: false,
                           extendContext: undefined,
                       }
                     : {
                           enabled: rpcConfig?.enabled ?? true,
                           url: rpcConfig?.url ?? '/service',
-                          describe: rpcConfig?.describe ?? true,
                           extendContext: rpcConfig?.extendContext,
                       },
             compress: normalizeCompress(mod.server?.compress),

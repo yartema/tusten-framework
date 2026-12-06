@@ -1,25 +1,108 @@
 import path from 'node:path'
 import { existsSync, promises as fs, readdirSync } from 'node:fs'
 import type { Dirent } from 'node:fs'
-import type { FactoryMap, TustenRoute, ScanResult, I18nRegistry, TustenI18nConfig } from '../types'
+import type { Jiti } from 'jiti'
+import type { FactoryMap, TustenRoute, ScanResult, I18nRegistry, TustenI18nConfig, TustenGlobalLoaders } from '../types'
 import { TustenError } from './errors'
 import { fileExists, resolveRealPath, walkFiles } from '../utils/fs'
-import { createProjectJiti } from '../utils/project-jiti'
+import { createSideJiti } from '../utils/project-jiti'
+
+/** Опции сканирования клиентского каталога. */
+export interface ScanOptions {
+    /**
+     * Откуда брать глобальные фабрики.
+     *
+     * `'auto'` (по умолчанию) — рекурсивный скан `clientDir` по `*.loader.ts`.
+     * Массив — только перечисленные модули (спеки от `clientDir`, как
+     * `configLoader`: `Page/Page`, `Page/factories`, расширение опционально);
+     * скан выключен, поэтому посторонние `*.loader.ts` не исполняются.
+     */
+    globalLoaders?: TustenGlobalLoaders
+}
+
+/**
+ * Расширения, которые пробуются у спеки без расширения (порядок важен).
+ *
+ * Сначала обычный модуль — так же, как `configLoader` в `defineRoute`; затем
+ * `.loader.*` — чтобы `'Page/Page'` находил привычный `Page/Page.loader.ts`.
+ */
+const LOADER_EXTENSIONS = ['.ts', '.js', '.tsx', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '.loader.ts', '.loader.js']
+
+/** Расширение файла в спеке (`Page/Page.ts`, `Page/Page.mjs`, ...). */
+const FILE_EXTENSION_RE = /\.(?:[cm]?[jt]sx?)$/
+
+/**
+ * Резолвит спеку loader'а в абсолютный путь.
+ *
+ * Спека задаётся от `clientDir` и выглядит как `configLoader` маршрута:
+ * `Page/Page`, `Page/Page.loader`, `Page/factories`. Расширение можно указать
+ * явно — тогда оно используется как есть.
+ *
+ * @param clientDir абсолютный путь до `clientDir`.
+ * @param spec спека из `client.globalLoaders`.
+ * @returns абсолютный путь до существующего файла.
+ * @throws {TustenError} если ни один кандидат не найден.
+ */
+async function resolveGlobalLoaderFile(clientDir: string, spec: string): Promise<string> {
+    const candidates = FILE_EXTENSION_RE.test(spec) ? [spec] : LOADER_EXTENSIONS.map((ext) => spec + ext)
+
+    for (const candidate of candidates) {
+        const file = path.resolve(clientDir, candidate)
+        if (await fileExists(file)) return file
+    }
+
+    throw new TustenError(
+        `client.globalLoaders: cannot resolve loader "${spec}" in "${clientDir}" (tried ${candidates.join(', ')})`,
+    )
+}
+
+/**
+ * Импортирует loader-файл и валидирует карту глобальных фабрик.
+ *
+ * @param jiti загрузчик пользовательского кода проекта.
+ * @param file абсолютный путь до модуля с `defineGlobalLoader`.
+ * @returns карта `имя → FactoryDef`.
+ * @throws {TustenError} если default-export не карта или фабрика без `dataFactoryName`.
+ */
+async function loadLoaderModule(jiti: Jiti, file: string): Promise<FactoryMap> {
+    const mod = (await jiti.import(file)) as Record<string, unknown>
+    const rawMap = mod.default
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
+        throw new TustenError(`Loader file "${file}" must default-export a factory map (defineGlobalLoader({...}))`)
+    }
+
+    const map = rawMap as FactoryMap
+    // Валидация: каждая фабрика должна иметь `dataFactoryName: string`.
+    for (const [name, def] of Object.entries(map)) {
+        if (
+            !def ||
+            typeof def !== 'object' ||
+            typeof (def as { dataFactoryName?: unknown }).dataFactoryName !== 'string'
+        ) {
+            throw new TustenError(`Loader "${name}" in "${file}" must have "dataFactoryName: string"`)
+        }
+    }
+    return map
+}
 
 /**
  * Сканнер клиентского каталога.
  *
  * 1. Ищет `router.ts` на первом уровне подкаталогов `clientDir` и
  *    вызывает из него `defineRoute()`.
- * 2. Рекурсивно ищет `*.loader.ts` и собирает карты глобальных загрузчиков.
+ * 2. Собирает карты глобальных загрузчиков: рекурсивно по `*.loader.ts`
+ *    (`globalLoaders: 'auto'`) или только из явного списка спек
+ *    (как `configLoader` маршрута: `Page/Page`, `Page/factories`).
  *
  * @param clientDir абсолютный путь до `clientDir`.
- * @param projectDir корень проекта (для `paths` из tsconfig); по умолчанию — родитель `clientDir`.
+ * @param projectDir корень проекта (для `baseUrl`/`paths` из side-tsconfig); по умолчанию — родитель `clientDir`.
+ * @param options опции сканирования; по умолчанию `globalLoaders: 'auto'`.
  * @returns результат сканирования с модулями и их содержимым.
+ * @throws {TustenError} если `router.ts`/loader-файл невалиден или файл из списка не найден.
  */
-export async function scan(clientDir: string, projectDir?: string): Promise<ScanResult> {
+export async function scan(clientDir: string, projectDir?: string, options: ScanOptions = {}): Promise<ScanResult> {
     // jiti обрабатывает .ts в рантайме без отдельной сборки.
-    const jiti = createProjectJiti(projectDir ?? path.dirname(clientDir), { jsx: true })
+    const jiti = createSideJiti(projectDir ?? path.dirname(clientDir), clientDir, { jsx: true })
 
     const routeModules: ScanResult['routeModules'] = []
     const loaderModules: ScanResult['loaderModules'] = []
@@ -58,29 +141,22 @@ export async function scan(clientDir: string, projectDir?: string): Promise<Scan
         routeModules.push({ file: routerPath, routes: routes as TustenRoute[] })
     }
 
-    // --- Шаг 2: рекурсивный поиск *.loader.ts ---
-    await walkFiles(clientDir, async (file) => {
-        if (!file.endsWith('.loader.ts') && !file.endsWith('.loader.js')) return
+    // --- Шаг 2: глобальные фабрики ---
+    const globalLoaders = options.globalLoaders ?? 'auto'
 
-        const mod = (await jiti.import(file)) as Record<string, unknown>
-        const rawMap = mod.default
-        if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) {
-            throw new TustenError(`Loader file "${file}" must default-export a factory map (defineGlobalLoader({...}))`)
+    if (globalLoaders === 'auto') {
+        // Рекурсивно: загрузчик может лежать рядом с любым модулем, не только со страницей.
+        await walkFiles(clientDir, async (file) => {
+            if (!file.endsWith('.loader.ts') && !file.endsWith('.loader.js')) return
+            loaderModules.push({ file, map: await loadLoaderModule(jiti, file) })
+        })
+    } else {
+        // Строгий режим: только перечисленные модули, скан выключен.
+        for (const spec of globalLoaders) {
+            const file = await resolveGlobalLoaderFile(clientDir, spec)
+            loaderModules.push({ file, map: await loadLoaderModule(jiti, file) })
         }
-        const map = rawMap as FactoryMap
-        // Валидация: каждая фабрика должна иметь `dataFactoryName: string`.
-        for (const [name, def] of Object.entries(map)) {
-            if (
-                !def ||
-                typeof def !== 'object' ||
-                typeof (def as { dataFactoryName?: unknown }).dataFactoryName !== 'string'
-            ) {
-                throw new TustenError(`Loader "${name}" in "${file}" must have "dataFactoryName: string"`)
-            }
-        }
-
-        loaderModules.push({ file, map: map as FactoryMap })
-    })
+    }
 
     return { routeModules, loaderModules }
 }

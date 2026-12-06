@@ -69,6 +69,7 @@ export function toClientRoute(route: ClientRouteSource, context: ClientRouteCont
         parentIds: context.parentIds ?? [],
         index: route.index,
         slug: route.slug,
+        aliases: route.aliases ? [...route.aliases] : undefined,
         ssr: route.ssr,
         meta: route.meta ?? {},
         navigation: route.navigation,

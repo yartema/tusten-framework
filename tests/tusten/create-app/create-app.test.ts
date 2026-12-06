@@ -31,6 +31,7 @@ function options(overrides: Partial<ScaffoldOptions> = {}): ScaffoldOptions {
         tailwind: true,
         eslint: true,
         prettier: true,
+        agents: true,
         packageManager: 'pnpm',
         install: false,
         git: false,
@@ -42,9 +43,10 @@ function options(overrides: Partial<ScaffoldOptions> = {}): ScaffoldOptions {
 
 describe('parseArgs', () => {
     it('позиционный аргумент и флаги', () => {
-        const parsed = parseArgs(['my-app', '--no-tailwind', '--pm', 'npm', '--git'])
+        const parsed = parseArgs(['my-app', '--no-tailwind', '--pm', 'npm', '--git', '--no-agents'])
         expect(parsed.target).toBe('my-app')
         expect(parsed.tailwind).toBe(false)
+        expect(parsed.agents).toBe(false)
         expect(parsed.packageManager).toBe('npm')
         expect(parsed.git).toBe(true)
     })
@@ -80,6 +82,7 @@ describe('resolveOptions', () => {
             tailwind: true,
             eslint: true,
             prettier: true,
+            agents: true,
             packageManager: 'pnpm',
             install: true,
             git: false,
@@ -108,6 +111,7 @@ describe('resolveOptions', () => {
             '--no-tailwind',
             '--no-eslint',
             '--no-prettier',
+            '--no-agents',
             '--pm',
             'bun',
             '--no-install',
@@ -115,6 +119,7 @@ describe('resolveOptions', () => {
         ])
         const resolved = await resolveOptions(parsed, { cwd: '/work', interactive: false, prompter })
         expect(resolved.tailwind).toBe(false)
+        expect(resolved.agents).toBe(false)
         expect(resolved.packageManager).toBe('bun')
         expect(resolved.install).toBe(false)
     })
@@ -174,7 +179,10 @@ describe('buildPackageJson', () => {
         expect(pkg.devDependencies).not.toHaveProperty('prettier')
         expect(pkg.scripts).not.toHaveProperty('lint')
         expect(pkg.scripts).not.toHaveProperty('format')
-        expect(pkg.scripts).toMatchObject({ dev: 'tusten dev', typecheck: 'tsc --noEmit' })
+        expect(pkg.scripts).toMatchObject({
+            dev: 'tusten dev',
+            typecheck: 'tsc -p client && tsc -p server',
+        })
     })
 
     it('--core подменяет спеку ядра', () => {
@@ -190,6 +198,12 @@ describe('planProject', () => {
 
         expect(byPath.has('.gitignore')).toBe(true)
         expect(byPath.has('_gitignore')).toBe(false)
+        expect(byPath.has('client/tsconfig.json')).toBe(true)
+        expect(byPath.has('server/tsconfig.json')).toBe(true)
+        expect(byPath.has('shared/app.ts')).toBe(true)
+        expect(byPath.get('shared/app.ts')).toContain('export interface AppInfo')
+        expect(byPath.get('shared/app.ts')).toContain('APP_STACK')
+        expect(byPath.get('client/types/vite-env.d.ts')).toContain('vite/client')
         expect(byPath.get('public/robots.txt')).toContain('User-agent')
         expect(byPath.get('tusten.config.ts')).toContain("publicDir: 'public'")
         expect(byPath.get('tusten.config.ts')).toContain('rpc: { enabled: true')
@@ -203,6 +217,19 @@ describe('planProject', () => {
         expect(byPath.has('.prettierrc.json')).toBe(true)
         expect(byPath.has('package.json')).toBe(true)
         expect(byPath.get('README.md')).toContain('Tailwind CSS уже подключён')
+        expect(byPath.get('README.md')).toContain('Инструкции для ИИ-агентов')
+
+        const agents = byPath.get('AGENTS.md')!
+        expect(agents).toContain('# AGENTS.md — tusten-app')
+        expect(agents).toContain('0.2.0-beta.7')
+        expect(agents).toContain('pnpm typecheck')
+        expect(agents).toContain('pnpm lint')
+        expect(agents).toContain('pnpm format:check')
+        expect(agents).toContain('JSON-RPC')
+        expect(agents).toContain('useNavigation')
+        expect(agents).toContain('defineObject')
+        expect(agents).not.toContain('{{')
+        expect(byPath.get('CLAUDE.md')).toContain('@AGENTS.md')
     })
 
     it('без Tailwind/ESLint/Prettier — без соответствующих файлов', async () => {
@@ -213,26 +240,63 @@ describe('planProject', () => {
         expect(byPath.has('.prettierrc.json')).toBe(false)
         expect(byPath.get('client/styles/main.css')).not.toContain('tailwindcss')
         expect(byPath.get('README.md')).toContain('Tailwind CSS не подключён')
+
+        const agents = byPath.get('AGENTS.md')!
+        expect(agents).not.toContain('pnpm lint')
+        expect(agents).not.toContain('pnpm format:check')
+        expect(agents).toContain('Линтер и форматтер не подключены')
+        expect(agents).toContain('Tailwind CSS не подключён')
     })
 
-    it('алиасы @/ и @server/ согласованы в tsconfig и Vite', async () => {
+    it('без --agents — без AGENTS.md/CLAUDE.md и секции README', async () => {
+        const files = await planProject(options({ agents: false }))
+        const byPath = new Map(files.map((file) => [file.path, file.content]))
+
+        expect(byPath.has('AGENTS.md')).toBe(false)
+        expect(byPath.has('CLAUDE.md')).toBe(false)
+        expect(byPath.get('README.md')).not.toContain('Инструкции для ИИ-агентов')
+    })
+
+    it('AGENTS.md использует команды выбранного пакетного менеджера', async () => {
+        const files = await planProject(options({ packageManager: 'npm' }))
+        const agents = new Map(files.map((file) => [file.path, file.content])).get('AGENTS.md')!
+
+        expect(agents).toContain('npm run dev')
+        expect(agents).toContain('npm run typecheck')
+        expect(agents).toContain('npm run lint')
+        expect(agents).not.toContain('pnpm dev')
+    })
+
+    it('side-tsconfig и shared согласованы для клиента и сервера', async () => {
         const variants = [
             new Map((await planProject(options())).map((file) => [file.path, file.content])),
             new Map((await planProject(options({ tailwind: false }))).map((file) => [file.path, file.content])),
         ]
 
         for (const files of variants) {
-            const tsconfig = JSON.parse(files.get('tsconfig.json')!) as {
-                compilerOptions: { paths: Record<string, string[]> }
+            const rootTsconfig = JSON.parse(files.get('tsconfig.json')!) as {
+                compilerOptions: { paths?: Record<string, string[]> }
+                include: string[]
             }
-            expect(tsconfig.compilerOptions.paths).toEqual({
-                '@/*': ['./client/*'],
-                '@server/*': ['./server/*'],
-            })
+            expect(rootTsconfig.compilerOptions.paths).toBeUndefined()
+            expect(rootTsconfig.include).toEqual(['tusten.config.ts'])
+            expect(rootTsconfig.include.join('\n')).not.toContain('client/**')
+
+            for (const side of ['client', 'server']) {
+                const sideTsconfig = JSON.parse(files.get(`${side}/tsconfig.json`)!) as {
+                    compilerOptions: { baseUrl?: string; rootDir?: string; paths?: Record<string, string[]> }
+                }
+                expect(sideTsconfig.compilerOptions.baseUrl).toBe('.')
+                expect(sideTsconfig.compilerOptions.rootDir).toBeUndefined()
+                expect(sideTsconfig.compilerOptions.paths).toEqual({ 'shared/*': ['../shared/*'] })
+            }
 
             const config = files.get('tusten.config.ts')!
             expect(config).toContain('tsconfigPaths: true')
             expect(config).not.toContain('vite.resolve.alias')
+
+            expect(files.get('client/Page/Factories/appInfo.ts')).toContain("from 'shared/app'")
+            expect(files.get('server/app/App.meta.ts')).toContain("from 'shared/app'")
         }
     })
 })

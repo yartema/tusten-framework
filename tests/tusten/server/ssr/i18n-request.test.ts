@@ -10,8 +10,12 @@ function makeConfig(i18n: ResolvedTustenConfig['i18n'] = null): ResolvedTustenCo
         publicDir: 'public',
         client: {
             clientDir: 'client',
+            globalLoaders: 'auto',
             css: [],
             root: { component: null, container: { tag: 'div', id: 'root', attributes: {} } },
+            document: { html: {}, body: {} },
+            images: null,
+            spaShell: { mode: 'skeleton', component: null },
             components: { error: null, loading: null, notFound: null },
         },
         server: {
@@ -20,7 +24,7 @@ function makeConfig(i18n: ResolvedTustenConfig['i18n'] = null): ResolvedTustenCo
             host: 'localhost',
             routes: null,
             plugins: null,
-            rpc: { enabled: true, url: '/service', describe: true },
+            rpc: { enabled: true, url: '/service' },
             compress: null,
         },
         middleware: [],

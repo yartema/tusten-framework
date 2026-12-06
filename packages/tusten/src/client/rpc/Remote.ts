@@ -1,18 +1,19 @@
 import type { CrudOp, IBinding, ServiceOptions } from '../../types'
+import type { AnyRecord } from '../../entity/wire'
 
 /**
  * Базовый класс для CRUD-обёрток над JSON-RPC.
  *
- * Не знает про URL/headers — это делает `Service`.
- * Пока — минимальный каркас; полная реализация (list/read/create/update/delete) — R5.
+ * Не знает про URL/headers — это делает `Service`. Отвечает только за
+ * маппинг CRUD-операций в имена методов объекта БЛ.
  */
-export abstract class Remote<T extends Record<string, unknown> = Record<string, unknown>> {
-    protected _remoteOpts: ServiceOptions
+export abstract class Remote<T extends object = AnyRecord> {
+    protected _remoteOpts: ServiceOptions<T>
 
     /**
      * @param opts опции сервиса.
      */
-    constructor(opts: ServiceOptions) {
+    constructor(opts: ServiceOptions<T>) {
         this._remoteOpts = opts
     }
 
@@ -48,5 +49,6 @@ const DEFAULT_BINDING: Record<CrudOp, string> = {
     query: 'List',
     create: 'Create',
     update: 'Update',
+    move: 'Move',
     destroy: 'Delete',
 }
