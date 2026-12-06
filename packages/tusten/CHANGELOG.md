@@ -51,6 +51,11 @@ Breaking changes помечены **BREAKING**.
 
 - **`<Link>` больше не ломает браузерные переходы.** SPA-перехват выполняется только для левого клика без модификаторов по внутреннему path-absolute `href`: средняя кнопка, `Ctrl`/`Cmd`/`Shift`/`Alt`, `target` (кроме `_self`), `download`, внешние схемы (`mailto:`, `tel:`, `javascript:`, `//host`) и hash-якоря уходят в браузер штатно.
 
+### Published
+
+- `@tusten/core@0.2.0-beta.8` в npm (`beta` / `latest`).
+- `create-tusten-app@0.2.0-beta.8` в npm (`latest` / `beta`).
+
 ## [0.2.0-beta.7] — 2026-11-19
 
 ### Added
